@@ -9,7 +9,10 @@ function createSync(store, backend, opts) {
   const OKEY = 'monthly-planner.ownerUid'; // 이 기기 일정의 주인 계정
   const ls = opts.storage || localStorage;
   const emit = s => { if (opts.onStatus) opts.onStatus(s); };
-  const stable = o => JSON.stringify(o, Object.keys(o).sort());
+  // 속 깊은 곳(반복 규칙 등)까지 이름 순서를 맞춰서 비교한다.
+  const sortDeep = v => Array.isArray(v) ? v.map(sortDeep)
+    : (v && typeof v === 'object') ? Object.keys(v).sort().reduce((o, k) => { o[k] = sortDeep(v[k]); return o; }, {}) : v;
+  const stable = o => JSON.stringify(sortDeep(o));
   const mapOf = items => new Map(items.map(x => [x.id, stable(x)]));
 
   let uid = null, merged = false, applying = false;

@@ -13,7 +13,7 @@
   ];
   const SWATCHES = ['#4772FA', '#3DBE8B', '#F5C242', '#FF8A3D', '#F25F5C', '#B062E8',
     '#3BB4D8', '#E86AA6', '#2E9E6B', '#7A6CF0', '#A0785A', '#8D9BAA'];
-  const REPEAT = [['none', '반복 안 함'], ['daily', '매일'], ['weekly', '매주'], ['monthly', '매월'], ['yearly', '매년']];
+  const REPEAT = [['none', '반복 안 함'], ['daily', '매일'], ['weekly', '매주'], ['monthly', '매월'], ['yearly', '매년'], ['custom', '사용자 지정…']];
 
   /* ---------- 공휴일: 한국 공휴일(holidays.js) + 직접 넣은 쉬는 날 ---------- */
   const HOL_KEY = 'monthly-planner.holidays';
@@ -36,6 +36,11 @@
     } catch (e) { /* 이상하면 담아 둔 공휴일을 쓴다 */ }
   }
 
+  // 반복의 '주말 건너뛰기'·'근무일'이 쓰는 쉬는 날(한국 공휴일은 달력에서 숨겨도 쉬는 날로 친다)
+  let offSet = new Set();
+  function refreshOff() { offSet = new Set(publicHol.map(h => h.date).concat(Store.holidays.map(h => h.date))); }
+  OffDays.extra = d => offSet.has(d);
+
   function holidaysIn(from, to) {
     const out = [];
     if (Store.prefs.showPublicHolidays) publicHol.forEach(h => {
@@ -57,6 +62,7 @@
 
   /* ================= 달력 그리기 ================= */
   function render() {
+    refreshOff();
     $('#title').textContent = `${view.y}년 ${view.m + 1}월`;
     document.title = `${view.y}년 ${view.m + 1}월 · 월간 일정`;
 
@@ -368,6 +374,8 @@
     const t = Store.task(panelTask);
     if (!t) { closePanel(); return; }
     const rep = t.repeat !== 'none';
+    const custom = t.repeat === 'custom' && t.rule;
+    const doneBasis = custom && t.rule.basis === 'done';
     const done = rep ? t.doneDates.includes(panelDate) : t.done;
     panel.innerHTML = `
       <div class="p-top">
@@ -388,9 +396,13 @@
       <div class="p-sec"><div class="p-lab">반복</div>
         <div class="p-row">
           <select id="pRepeat">${REPEAT.map(([v, n]) => `<option value="${v}" ${t.repeat === v ? 'selected' : ''}>${n}</option>`).join('')}</select>
-          ${rep ? `<span>끝나는 날</span><input type="date" id="pUntil" value="${t.until}" min="${t.start}">` : ''}
+          ${rep && !custom ? `<span>끝나는 날</span><input type="date" id="pUntil" value="${t.until}" min="${t.start}">` : ''}
+          ${custom ? '<button class="btn" id="pRule">바꾸기</button>' : ''}
         </div>
-        ${rep ? `<div class="p-meta" style="margin-top:6px">지금 연 회차: ${D.label(panelDate)} · 체크는 이 회차에만 적용됩니다</div>` : ''}
+        ${custom ? `<div class="r-sum" style="margin-top:8px">${esc(Rule.text(t.rule))}${t.until ? ` · ${t.until}까지` : ''}</div>` : ''}
+        ${rep ? `<div class="p-meta" style="margin-top:6px">${doneBasis
+          ? `완료일 기준: 이 회차를 끝내면 끝낸 날부터 다음 회차가 생깁니다`
+          : `지금 연 회차: ${D.label(panelDate)} · 체크는 이 회차에만 적용됩니다`}</div>` : ''}
       </div>
       <div class="p-sec"><div class="p-lab">우선순위</div>
         <div class="prio" id="pPrio">${PRIO.map((p, i) => `<button data-p="${i}" class="${t.priority === i ? 'on' : ''}" style="--pc:${p.color}">${p.name}</button>`).join('')}</div>
@@ -418,11 +430,107 @@
     $('#pAllDay').onchange = e => up({ allDay: e.target.checked, time: e.target.checked ? '' : (t.time || '09:00') });
     if ($('#pTime')) $('#pTime').onchange = e => up({ time: e.target.value });
     if ($('#pEndTime')) $('#pEndTime').onchange = e => up({ endTime: e.target.value });
-    $('#pRepeat').onchange = e => up({ repeat: e.target.value, doneDates: [], done: false });
+    $('#pRepeat').onchange = e => {
+      if (e.target.value === 'custom') openRuleEditor(t);
+      else up({ repeat: e.target.value, rule: null, doneDates: [], done: false });
+    };
+    if ($('#pRule')) $('#pRule').onclick = () => openRuleEditor(t);
     if ($('#pUntil')) $('#pUntil').onchange = e => up({ until: e.target.value });
     $('#pPrio').onclick = e => { const b = e.target.closest('button'); if (b) up({ priority: +b.dataset.p }); };
     $('#pNote').oninput = e => up({ note: e.target.value });
     $('#pDel').onclick = () => { closePanel(); deleteWithUndo(t.id); };
+  }
+
+  /* ================= 사용자 지정 반복 창 ================= */
+  function openRuleEditor(t) {
+    const r = Rule.clean(t.repeat === 'custom' ? t.rule : null, t.start);
+    let endMode = r.count ? 'count' : (t.until ? 'until' : 'never');
+    let until = t.until || D.addDays(t.start, 365);
+    let count = r.count || 10;
+    const box = $('#modalBox');
+    const close = () => { $('#modal').hidden = true; box.classList.remove('wide'); renderPanel(); };
+    const opt = (v, n, cur) => `<option value="${v}" ${String(v) === String(cur) ? 'selected' : ''}>${n}</option>`;
+
+    const draw = () => {
+      const due = r.basis === 'due';
+      const month = due && r.freq === 'month';
+      let body = '';
+      if (due && r.freq === 'week') {
+        body = `<div class="r-wds">${D.WD.map((w, i) => `<button data-wd="${i}" class="${r.weekdays.includes(i) ? 'on' : ''}">${w}</button>`).join('')}</div>`;
+      } else if (month) {
+        const tabs = [['each', '각'], ['nth', '에서'], ['workday', '근무일']]
+          .map(([v, n]) => `<button data-mode="${v}" class="${r.monthMode === v ? 'on' : ''}">${n}</button>`).join('');
+        let inner;
+        if (r.monthMode === 'each') {
+          inner = `<div class="r-days">${Array.from({ length: 31 }, (_, i) => i + 1)
+            .map(d => `<button data-day="${d}" class="${r.monthDays.includes(d) ? 'on' : ''}">${d}</button>`).join('')}
+            <button data-day="L" class="last ${r.monthDays.includes('L') ? 'on' : ''}">마지막 날</button></div>`;
+        } else if (r.monthMode === 'nth') {
+          inner = `<div class="r-row"><select id="rNthN">${[1, 2, 3, 4, -1].map(n => opt(n, Rule.NTH[n], r.nthN)).join('')}</select>
+            <select id="rNthWd">${D.WD.map((w, i) => opt(i, w + '요일', r.nthWd)).join('')}</select></div>`;
+        } else {
+          inner = `<div class="r-row"><select id="rWorkN">${[1, 2, 3, 4, 5, -1].map(n => opt(n, n === -1 ? '마지막' : n + '번째', r.workN)).join('')}</select><span>근무일</span></div>
+            <div class="p-meta">근무일: 토·일·공휴일·직접 넣은 쉬는 날을 뺀 날</div>`;
+        }
+        body = `<div class="r-tabs">${tabs}</div>${inner}`;
+      } else if (due && r.freq === 'year') {
+        const s = D.parse(t.start);
+        body = `<div class="p-meta">매년 ${s.getMonth() + 1}월 ${s.getDate()}일 (시작 날짜 기준)</div>`;
+      }
+      const skipDisabled = month && r.monthMode === 'workday';
+      box.innerHTML = `
+        <h3>사용자 지정 반복</h3>
+        <select id="rBasis" class="r-full">${opt('due', '마감일 기준', r.basis)}${opt('done', '완료일 기준', r.basis)}</select>
+        <div class="r-row"><span>매</span><input type="number" id="rInt" min="1" max="999" value="${r.interval}">
+          <select id="rFreq">${opt('day', '일', r.freq)}${opt('week', '주', r.freq)}${opt('month', '월', r.freq)}${opt('year', '년', r.freq)}</select>
+          ${due ? '' : '<span class="p-meta">완료한 날부터 셈</span>'}</div>
+        ${body}
+        <label class="r-check"><input type="checkbox" id="rSkip" ${r.skipOff && !skipDisabled ? 'checked' : ''} ${skipDisabled ? 'disabled' : ''}> 주말 건너뛰기
+          <span class="p-meta">토·일·공휴일이면 앞 평일로 당김</span></label>
+        <div class="r-row"><span>끝</span><select id="rEnd">${opt('never', '계속', endMode)}${opt('until', '날짜까지', endMode)}${opt('count', '횟수', endMode)}</select>
+          ${endMode === 'until' ? `<input type="date" id="rUntil" value="${until}" min="${t.start}">` : ''}
+          ${endMode === 'count' ? `<input type="number" id="rCount" min="1" max="9999" value="${count}"><span>번</span>` : ''}</div>
+        <div class="r-sum">${esc(Rule.text(Object.assign({}, r, { count: endMode === 'count' ? count : 0, skipOff: r.skipOff && !skipDisabled })))}</div>
+        <div class="m-foot"><button class="btn" id="rCancel">취소</button><button class="btn primary" id="rOk">확인</button></div>`;
+
+      const on = (sel, ev, fn) => { const el = $(sel, box); if (el) el[ev] = fn; };
+      on('#rBasis', 'onchange', e => { r.basis = e.target.value; draw(); });
+      on('#rInt', 'onchange', e => { r.interval = Math.max(1, Math.min(999, Math.round(+e.target.value) || 1)); draw(); });
+      on('#rFreq', 'onchange', e => { r.freq = e.target.value; draw(); });
+      on('.r-wds', 'onclick', e => {
+        const b = e.target.closest('[data-wd]'); if (!b) return;
+        const w = +b.dataset.wd, s = new Set(r.weekdays);
+        s.has(w) ? s.delete(w) : s.add(w);
+        if (s.size) { r.weekdays = [...s].sort(); draw(); }
+      });
+      on('.r-tabs', 'onclick', e => { const b = e.target.closest('[data-mode]'); if (b) { r.monthMode = b.dataset.mode; draw(); } });
+      on('.r-days', 'onclick', e => {
+        const b = e.target.closest('[data-day]'); if (!b) return;
+        const v = b.dataset.day === 'L' ? 'L' : +b.dataset.day, s = new Set(r.monthDays);
+        s.has(v) ? s.delete(v) : s.add(v);
+        if (s.size) { r.monthDays = [...s]; draw(); } // 하나는 남긴다
+      });
+      on('#rNthN', 'onchange', e => { r.nthN = +e.target.value; draw(); });
+      on('#rNthWd', 'onchange', e => { r.nthWd = +e.target.value; draw(); });
+      on('#rWorkN', 'onchange', e => { r.workN = +e.target.value; draw(); });
+      on('#rSkip', 'onchange', e => { r.skipOff = e.target.checked; draw(); });
+      on('#rEnd', 'onchange', e => { endMode = e.target.value; draw(); });
+      on('#rUntil', 'onchange', e => { if (e.target.value) until = e.target.value; draw(); });
+      on('#rCount', 'onchange', e => { count = Math.max(1, Math.min(9999, Math.round(+e.target.value) || 1)); draw(); });
+      on('#rCancel', 'onclick', close);
+      on('#rOk', 'onclick', () => {
+        const rule = Rule.clean(Object.assign({}, r, {
+          count: endMode === 'count' ? count : 0,
+          skipOff: r.skipOff && !skipDisabled,
+        }), t.start);
+        Store.updateTask(t.id, { repeat: 'custom', rule, until: endMode === 'until' ? until : '', doneDates: [], done: false });
+        close();
+      });
+    };
+    draw();
+    box.classList.add('wide');
+    $('#modal').hidden = false;
+    $('#modal').onclick = e => { if (e.target.id === 'modal') close(); };
   }
 
   function deleteWithUndo(id) {
@@ -502,6 +610,13 @@
 
   function startDrag(x, y) {
     if (!drag) return;
+    const dt = drag.o.task;
+    if (dt.repeat === 'custom' && dt.rule && dt.rule.basis === 'due') {
+      toast('사용자 지정 반복은 상세 창의 반복 "바꾸기"에서 날짜를 정해 주세요');
+      clearTimeout(drag.timer); drag = null;
+      suppressClick = true; setTimeout(() => { suppressClick = false; }, 300);
+      return;
+    }
     drag.active = true;
     swipe = null;
     closePops();
@@ -536,6 +651,7 @@
     if (!drag.active) {
       if (drag.touch) { if (dist > 8) { clearTimeout(drag.timer); drag = null; } return; }
       if (dist > 5) startDrag(e.clientX, e.clientY); else return;
+      if (!drag) return;
     }
     e.preventDefault();
     moveDrag(e.clientX, e.clientY);
@@ -611,7 +727,10 @@
     const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
     if (e.key === 'Escape') {
       if (!ctxMenu.hidden) closeCtx();
-      else if (!$('#modal').hidden) $('#modal').hidden = true;
+      else if (!$('#modal').hidden) {
+        $('#modal').hidden = true;
+        if ($('#modalBox').classList.contains('wide')) { $('#modalBox').classList.remove('wide'); if (panelTask) renderPanel(); }
+      }
       else if (!quick.hidden || !$('#dayPop').hidden) closePops();
       else if (panelTask) closePanel();
       return;

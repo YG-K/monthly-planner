@@ -195,6 +195,22 @@ body.side-open .sidebar { display: flex; }
 .ctx button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 8px 10px; border-radius: 5px; font-size: 13px; cursor: pointer; }
 .ctx button:hover { background: #f5f6f8; }
 .ctx .danger-item { color: #E5484D; }
+.modal.wide { width: 360px; max-width: calc(100vw - 24px); }
+.r-full { width: 100%; }
+.r-row { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 13px; flex-wrap: wrap; }
+.r-row input[type=number] { width: 64px; }
+.r-full, .r-row select, .r-row input { border: 1px solid #e3e5ea; border-radius: 6px; padding: 6px 8px; background: #fff; font-size: 13px; }
+.r-wds { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; margin-top: 12px; }
+.r-wds button, .r-days button, .r-tabs button { border: 0; background: #f3f4f7; border-radius: 6px; padding: 7px 0; font-size: 13px; cursor: pointer; }
+.r-wds button.on, .r-days button.on { background: var(--accent); color: #fff; }
+.r-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; background: #f3f4f7; border-radius: 8px; padding: 3px; margin-top: 12px; }
+.r-tabs button { background: transparent; padding: 6px 0; }
+.r-tabs button.on { background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.1); font-weight: 600; }
+.r-days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; margin-top: 10px; }
+.r-days button { padding: 6px 0; border-radius: 50%; aspect-ratio: 1; }
+.r-days button.last { grid-column: span 3; aspect-ratio: auto; border-radius: 14px; }
+.r-check { display: flex; align-items: center; gap: 6px; margin-top: 12px; font-size: 13px; flex-wrap: wrap; }
+.r-sum { margin-top: 12px; padding: 8px 10px; background: #f5f7ff; border-radius: 6px; font-size: 12px; color: #3a4a8a; }
 .toast {
   position: fixed; z-index: 70; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 24px); transform: translateX(-50%);
   background: #2b2d33; color: #fff; border-radius: 8px; padding: 10px 14px; font-size: 13px; display: flex; gap: 14px; align-items: center;

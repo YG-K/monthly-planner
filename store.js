@@ -43,7 +43,8 @@ const Store = (() => {
       t.priority = [0, 1, 2, 3].includes(t.priority) ? t.priority : 0;
       t.time = /^\d{2}:\d{2}$/.test(t.time) ? t.time : '';
       t.endTime = /^\d{2}:\d{2}$/.test(t.endTime) ? t.endTime : '';
-      if (!['none', 'daily', 'weekly', 'monthly', 'yearly'].includes(t.repeat)) t.repeat = 'none';
+      if (!['none', 'daily', 'weekly', 'monthly', 'yearly', 'custom'].includes(t.repeat)) t.repeat = 'none';
+      if (t.repeat === 'custom') t.rule = Rule.clean(t.rule, t.start); else delete t.rule;
       t.until = isDate(t.until) ? t.until : '';
       t.createdAt = +t.createdAt || 0;
       t.end = t.end || t.start;
@@ -113,7 +114,20 @@ const Store = (() => {
     restoreTask(t) { state.tasks.push(t); save(); },
     toggleDone(id, date) {
       const t = api.task(id); if (!t) return;
-      if (t.repeat && t.repeat !== 'none') {
+      if (t.repeat === 'custom' && t.rule && t.rule.basis === 'done') {
+        // 완료일 기준: 지금 회차를 끝내면 끝낸 날부터 다음 회차를 잡는다.
+        const len = D.diff(t.start, t.end);
+        if (t.doneDates.includes(date)) {
+          t.doneDates = t.doneDates.filter(d => d !== date);
+          const latest = t.doneDates.reduce((a, b) => (b > a ? b : a), '');
+          if (date > latest && date < t.start) { t.start = date; t.end = D.addDays(date, len); } // 마지막 완료를 취소하면 그 회차로 돌아감
+        } else if (date === t.start) {
+          t.doneDates = t.doneDates.concat(date);
+          let next = Rule.nextFromDone(t, D.today()); // 실제로 끝낸 날(오늘)부터 셈
+          if (next <= date) next = Rule.nextFromDone(t, date); // 미리 끝냈으면 그 회차 날부터
+          t.start = next; t.end = D.addDays(next, len);
+        }
+      } else if (t.repeat && t.repeat !== 'none') {
         const s = new Set(t.doneDates);
         s.has(date) ? s.delete(date) : s.add(date);
         t.doneDates = [...s];
