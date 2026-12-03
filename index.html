@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="월간일정">
+<title>월간 일정</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<aside class="sidebar" id="sidebar">
+  <div class="side-h">함</div>
+  <ul class="lists" id="lists"></ul>
+  <button class="side-add" id="addList">+ 새 함</button>
+  <div class="side-h" style="margin-top:16px">공휴일</div>
+  <ul class="lists" id="holSide"></ul>
+  <div class="side-foot">
+    <div class="sync-box" id="syncBox"></div>
+    <button class="link" id="exportBtn">백업 내보내기</button>
+    <label class="link">백업 불러오기<input type="file" id="importFile" accept="application/json,.json" hidden></label>
+  </div>
+</aside>
+<div class="scrim" id="scrim"></div>
+
+<main>
+  <header class="top">
+    <button class="icon-btn" id="sideBtn" title="함 목록" aria-label="함 목록">
+      <svg viewBox="0 0 20 20" width="20" height="20"><rect x="2.5" y="3.5" width="15" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><line x1="7.5" y1="3.5" x2="7.5" y2="16.5" stroke="currentColor" stroke-width="1.5"/></svg>
+    </button>
+    <h1 class="title" id="title"></h1>
+    <div class="spacer"></div>
+    <button class="btn" id="addBtn" title="할 일 추가" aria-label="할 일 추가">
+      <svg viewBox="0 0 16 16" width="14" height="14"><path d="M8 2v12M2 8h12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+    <div class="seg">
+      <button class="btn" id="prevBtn" aria-label="이전 달"><svg viewBox="0 0 16 16" width="14" height="14"><path d="M10 3L5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <button class="btn" id="todayBtn">오늘</button>
+      <button class="btn" id="nextBtn" aria-label="다음 달"><svg viewBox="0 0 16 16" width="14" height="14"><path d="M6 3l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    </div>
+  </header>
+  <div class="dow"><div>일</div><div>월</div><div>화</div><div>수</div><div>목</div><div>금</div><div>토</div></div>
+  <div class="weeks" id="weeks"></div>
+</main>
+
+<div class="pop" id="quick" hidden></div>
+<div class="pop" id="dayPop" hidden></div>
+<aside class="panel" id="panel" aria-hidden="true"></aside>
+<div class="modal-wrap" id="modal" hidden><div class="modal" id="modalBox"></div></div>
+<div class="toast" id="toast" hidden></div>
+
+<script src="holidays.js"></script>
+<script src="dates.js"></script>
+<script src="store.js"></script>
+<script src="app.js"></script>
+<script src="firebase-config.js"></script>
+<script src="sync-core.js"></script>
+<script type="module" src="sync.js"></script>
+</body>
+</html>

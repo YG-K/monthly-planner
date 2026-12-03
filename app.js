@@ -1,0 +1,752 @@
+(() => {
+  const $ = (s, r = document) => r.querySelector(s);
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const tint = (hex, a) => {
+    const n = parseInt(hex.slice(1), 16);
+    return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+  };
+  const PRIO = [
+    { name: '없음', color: '#9aa0aa' },
+    { name: '낮음', color: '#4772FA' },
+    { name: '보통', color: '#F5A623' },
+    { name: '높음', color: '#E5484D' },
+  ];
+  const SWATCHES = ['#4772FA', '#3DBE8B', '#F5C242', '#FF8A3D', '#F25F5C', '#B062E8',
+    '#3BB4D8', '#E86AA6', '#2E9E6B', '#7A6CF0', '#A0785A', '#8D9BAA'];
+  const REPEAT = [['none', '반복 안 함'], ['daily', '매일'], ['weekly', '매주'], ['monthly', '매월'], ['yearly', '매년']];
+
+  /* ---------- 공휴일: 한국 공휴일(holidays.js) + 직접 넣은 쉬는 날 ---------- */
+  const HOL_KEY = 'monthly-planner.holidays';
+  const HOL_COLOR = '#E5484D';
+  let publicHol = [], publicHolUpdated = '';
+  try {
+    const c = JSON.parse(localStorage.getItem(HOL_KEY));
+    if (c && Array.isArray(c.items)) { publicHol = c.items; publicHolUpdated = c.updatedAt || ''; }
+  } catch (e) { /* 담아 둔 것이 없으면 그냥 넘어간다 */ }
+
+  function loadPublicHolidays() {
+    try {
+      const j = window.PUBLIC_HOLIDAYS; // holidays.js 가 넣어 준다
+      if (!j || !Array.isArray(j.items) || !j.items.length) return;
+      publicHol = j.items
+        .filter(h => h && /^\d{4}-\d{2}-\d{2}$/.test(h.date))
+        .map(h => ({ date: h.date, name: String(h.name || '공휴일').slice(0, 40) }));
+      publicHolUpdated = String(j.updatedAt || '');
+      localStorage.setItem(HOL_KEY, JSON.stringify({ updatedAt: publicHolUpdated, items: publicHol }));
+    } catch (e) { /* 이상하면 담아 둔 공휴일을 쓴다 */ }
+  }
+
+  function holidaysIn(from, to) {
+    const out = [];
+    if (Store.prefs.showPublicHolidays) publicHol.forEach(h => {
+      if (h.date >= from && h.date <= to) out.push({ holiday: true, custom: false, date: h.date, end: h.date, name: h.name, key: `hol|p|${h.date}|${h.name}` });
+    });
+    Store.holidays.forEach(h => {
+      if (h.date >= from && h.date <= to) out.push({ holiday: true, custom: true, id: h.id, date: h.date, end: h.date, name: h.name, key: `hol|c|${h.id}` });
+    });
+    return out;
+  }
+
+  const weeksEl = $('#weeks');
+  const today = D.today();
+  const t0 = D.parse(today);
+  const view = { y: t0.getFullYear(), m: t0.getMonth() };
+  let grid = { start: today, weeks: 5 };
+  let occMap = new Map();
+  let suppressClick = false;
+
+  /* ================= 달력 그리기 ================= */
+  function render() {
+    $('#title').textContent = `${view.y}년 ${view.m + 1}월`;
+    document.title = `${view.y}년 ${view.m + 1}월 · 월간 일정`;
+
+    const first = new Date(view.y, view.m, 1);
+    const daysIn = new Date(view.y, view.m + 1, 0).getDate();
+    const weeks = Math.ceil((first.getDay() + daysIn) / 7);
+    const start = D.addDays(D.key(first), -first.getDay());
+    const end = D.addDays(start, weeks * 7 - 1);
+    grid = { start, weeks };
+
+    const cs = getComputedStyle(document.documentElement);
+    const laneH = parseFloat(cs.getPropertyValue('--lane'));
+    const numH = parseFloat(cs.getPropertyValue('--daynum'));
+    const rowH = weeksEl.clientHeight / weeks;
+    const lanesFit = Math.max(1, Math.floor((rowH - numH - 2) / laneH));
+
+    const hidden = new Set(Store.prefs.hidden);
+    const occs = [];
+    Store.tasks.forEach(t => { if (!hidden.has(t.listId)) occs.push(...expandTask(t, start, end)); });
+    const hols = holidaysIn(start, end);
+    const offDays = new Set(hols.map(h => h.date));
+    occs.push(...hols);
+    occMap = new Map(occs.map(o => [o.key, o]));
+
+    let html = '';
+    for (let w = 0; w < weeks; w++) {
+      const ws = D.addDays(start, w * 7), we = D.addDays(ws, 6);
+      let bg = '';
+      for (let i = 0; i < 7; i++) {
+        const k = D.addDays(ws, i), d = D.parse(k);
+        const cls = ['cell'];
+        if (d.getMonth() !== view.m) cls.push('other');
+        if (i === 0 || i === 6) cls.push('weekend');
+        if (k === today) cls.push('today');
+        if (offDays.has(k)) cls.push('hol');
+        const lab = d.getDate() === 1 ? `${d.getMonth() + 1}월 1일` : d.getDate();
+        bg += `<div class="${cls.join(' ')}" data-date="${k}"><div class="num"><span>${lab}</span></div></div>`;
+      }
+      html += `<div class="week" data-w="${w}"><div class="bg">${bg}</div><div class="fg">${layoutWeek(ws, we, occs, lanesFit)}</div></div>`;
+    }
+    weeksEl.innerHTML = html;
+  }
+
+  function sortOcc(a, b) {
+    if (a.holiday || b.holiday) return (b.holiday ? 1 : 0) - (a.holiday ? 1 : 0);
+    return (a.done - b.done)
+      || (b.task.allDay - a.task.allDay)
+      || (a.task.allDay ? 0 : (a.task.time || '').localeCompare(b.task.time || ''))
+      || (b.task.priority - a.task.priority)
+      || (a.task.createdAt - b.task.createdAt);
+  }
+
+  function layoutWeek(ws, we, occs, lanesFit) {
+    const items = occs.filter(o => o.date <= we && o.end >= ws).map(o => {
+      const s = D.max(o.date, ws), e = D.min(o.end, we);
+      return { o, col: D.diff(ws, s), span: D.diff(s, e) + 1, contL: o.date < ws, contR: o.end > we };
+    });
+    items.sort((a, b) => ((b.o.holiday ? 1 : 0) - (a.o.holiday ? 1 : 0)) || (a.col - b.col) || (b.span - a.span) || sortOcc(a.o, b.o));
+
+    const lanes = [];
+    items.forEach(it => {
+      let l = 0;
+      for (; ; l++) {
+        lanes[l] = lanes[l] || Array(7).fill(false);
+        let free = true;
+        for (let c = it.col; c < it.col + it.span; c++) if (lanes[l][c]) { free = false; break; }
+        if (free) break;
+      }
+      for (let c = it.col; c < it.col + it.span; c++) lanes[l][c] = true;
+      it.lane = l;
+    });
+
+    const visible = lanes.length > lanesFit ? lanesFit - 1 : lanesFit;
+    const hiddenCount = Array(7).fill(0);
+    let out = '';
+    items.forEach(it => {
+      if (it.lane >= visible) {
+        for (let c = it.col; c < it.col + it.span; c++) hiddenCount[c]++;
+        return;
+      }
+      out += evHTML(it);
+    });
+    hiddenCount.forEach((n, c) => {
+      if (n) out += `<div class="more" style="grid-column:${c + 1};grid-row:${visible + 1}" data-date="${D.addDays(ws, c)}">+${n}개</div>`;
+    });
+    return out;
+  }
+
+  function evHTML(it) {
+    const { o } = it;
+    if (o.holiday) {
+      return `<div class="ev hol${o.custom ? ' custom' : ''}" data-key="${esc(o.key)}" title="${esc(o.name)}${o.custom ? ' (직접 넣은 쉬는 날)' : ''}"
+        style="grid-column:${it.col + 1}/span 1;grid-row:${it.lane + 1};--c:${HOL_COLOR}"><span class="t">${esc(o.name)}</span></div>`;
+    }
+    const t = o.task;
+    const list = Store.list(t.listId);
+    const cls = ['ev'];
+    if (o.done) cls.push('done');
+    if (it.contL) cls.push('contL');
+    if (it.contR) cls.push('contR');
+    const tm = !t.allDay && t.time && !it.contL ? `<span class="tm">${t.time}</span>` : '';
+    return `<div class="${cls.join(' ')}" data-key="${esc(o.key)}" title="${esc(t.title)}"
+      style="grid-column:${it.col + 1}/span ${it.span};grid-row:${it.lane + 1};--c:${list.color};--pc:${PRIO[t.priority].color};background:${tint(list.color, 0.2)}">
+      <span class="ck${o.done ? ' on' : ''}"></span>${tm}<span class="t">${esc(t.title) || '(제목 없음)'}</span></div>`;
+  }
+
+  /* ================= 옆 칸: 함 목록 ================= */
+  function renderSide() {
+    document.body.classList.toggle('side-open', !!Store.prefs.sideOpen);
+    const hidden = new Set(Store.prefs.hidden);
+    const counts = {};
+    Store.tasks.forEach(t => { counts[t.listId] = (counts[t.listId] || 0) + 1; });
+    $('#lists').innerHTML = Store.lists.map(l => `
+      <li data-id="${l.id}" class="${hidden.has(l.id) ? 'off' : ''}" style="--c:${l.color}">
+        <button class="sw" title="달력에 보이기/숨기기" aria-label="${esc(l.name)} 보이기/숨기기"></button>
+        <span class="nm" title="이름·색 바꾸기">${esc(l.name)}</span>
+        <span class="cnt">${counts[l.id] || ''}</span>
+      </li>`).join('');
+    const upd = publicHolUpdated ? `공휴일 정보: ${publicHolUpdated.slice(0, 10)} 기준` : '아직 공휴일 정보를 받지 못했습니다';
+    renderSync();
+    $('#holSide').innerHTML = `
+      <li data-act="pub" class="${Store.prefs.showPublicHolidays ? '' : 'off'}" style="--c:${HOL_COLOR}" title="${esc(upd)}">
+        <button class="sw" aria-label="한국 공휴일 보이기/숨기기"></button>
+        <span class="nm">한국 공휴일</span><span class="cnt">${publicHol.length ? '' : '정보 없음'}</span>
+      </li>
+      <li data-act="custom" style="--c:${HOL_COLOR}">
+        <button class="sw plus" aria-label="쉬는 날 직접 넣기">+</button>
+        <span class="nm">쉬는 날 직접 넣기</span><span class="cnt">${Store.holidays.length || ''}</span>
+      </li>`;
+  }
+
+  $('#holSide').addEventListener('click', e => {
+    const li = e.target.closest('li'); if (!li) return;
+    if (li.dataset.act === 'pub') Store.setPref('showPublicHolidays', !Store.prefs.showPublicHolidays);
+    else openHolidayManager();
+  });
+
+  /* ---------- 쉬는 날 직접 넣기 창 ---------- */
+  function openHolidayManager(date) {
+    const box = $('#modalBox');
+    const close = () => { $('#modal').hidden = true; };
+    const draw = keepDate => {
+      const list = [...Store.holidays].sort((a, b) => a.date.localeCompare(b.date));
+      box.innerHTML = `
+        <h3>쉬는 날 직접 넣기</h3>
+        <div class="p-meta" style="margin-bottom:10px">회사 휴일·임시공휴일처럼 공휴일 정보에 없는 날을 넣습니다. 달력에 빨간 날로 보입니다.</div>
+        <div class="p-row"><input type="date" id="hDate" value="${keepDate || date || D.today()}"></div>
+        <div class="p-row" style="margin-top:8px"><input class="q-input" id="hName" placeholder="이름 (예: 창립기념일)" maxlength="40" style="flex:1;width:auto"><button class="btn primary" id="hAdd">추가</button></div>
+        <div class="hol-list">${list.length ? list.map(h => `
+          <div class="hol-row"><span class="d">${h.date.slice(0, 4)}년 ${D.label(h.date)}</span><span class="t">${esc(h.name)}</span>
+          <button class="icon-btn" data-del="${h.id}" aria-label="지우기"><svg viewBox="0 0 16 16" width="12" height="12"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div>`).join('')
+          : '<div class="p-meta" style="padding:8px 0">아직 넣은 날이 없습니다</div>'}</div>
+        <div class="m-foot"><button class="btn" id="hClose">닫기</button></div>`;
+      const add = () => {
+        const d = $('#hDate').value;
+        if (!d) { $('#hDate').focus(); return; }
+        Store.addHoliday(d, $('#hName').value.trim() || '쉬는 날');
+        draw(d);
+        $('#hName').focus();
+      };
+      $('#hAdd').onclick = add;
+      $('#hName').onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) add(); };
+      $('#hClose').onclick = close;
+      box.querySelector('.hol-list').onclick = e => {
+        const b = e.target.closest('[data-del]'); if (!b) return;
+        const h = Store.deleteHoliday(b.dataset.del);
+        draw($('#hDate').value);
+        if (h) toast(`'${h.name}'을 지웠습니다`, '되돌리기', () => { Store.restoreHoliday(h); if (!$('#modal').hidden) draw(); });
+      };
+    };
+    draw();
+    $('#modal').hidden = false;
+    $('#modal').onclick = e => { if (e.target.id === 'modal') close(); };
+    setTimeout(() => $('#hName').focus(), 0);
+  }
+
+  $('#lists').addEventListener('click', e => {
+    const li = e.target.closest('li'); if (!li) return;
+    if (e.target.closest('.sw')) Store.toggleHidden(li.dataset.id);
+    else openListEditor(li.dataset.id);
+  });
+  $('#addList').onclick = () => openListEditor(null);
+  $('#sideBtn').onclick = () => Store.setPref('sideOpen', !Store.prefs.sideOpen);
+  $('#scrim').onclick = () => Store.setPref('sideOpen', false);
+
+  function openListEditor(id) {
+    const l = id ? Store.lists.find(x => x.id === id) : null;
+    let color = l ? l.color : SWATCHES[(Store.lists.length) % SWATCHES.length];
+    const isDefault = l && l.id === Store.lists[0].id;
+    const box = $('#modalBox');
+    box.innerHTML = `
+      <h3>${l ? '함 고치기' : '새 함'}</h3>
+      <input class="q-input" id="lName" placeholder="함 이름 (예: 회사함)" value="${esc(l ? l.name : '')}" maxlength="30">
+      <div class="swatches">${SWATCHES.map(c => `<button style="--c:${c}" data-c="${c}" aria-label="${c}"></button>`).join('')}</div>
+      <div class="p-row"><span class="p-lab" style="margin:0">직접 고르기</span><input type="color" id="lColor" value="${color}"></div>
+      <div class="m-foot">
+        ${l && !isDefault ? '<button class="danger" id="lDel">함 지우기</button>' : ''}
+        <button class="btn" id="lCancel">취소</button>
+        <button class="btn primary" id="lSave">저장</button>
+      </div>`;
+    const mark = () => box.querySelectorAll('.swatches button').forEach(b => b.classList.toggle('on', b.dataset.c.toLowerCase() === color.toLowerCase()));
+    mark();
+    box.querySelector('.swatches').onclick = e => { const b = e.target.closest('button'); if (!b) return; color = b.dataset.c; $('#lColor').value = color; mark(); };
+    $('#lColor').oninput = e => { color = e.target.value; mark(); };
+    const close = () => { $('#modal').hidden = true; };
+    const save = () => {
+      const name = $('#lName').value.trim(); if (!name) { $('#lName').focus(); return; }
+      if (l) Store.updateList(l.id, { name, color }); else Store.addList(name, color);
+      close();
+    };
+    $('#lSave').onclick = save;
+    $('#lCancel').onclick = close;
+    $('#lName').onkeydown = e => { if (e.key === 'Enter') save(); };
+    if ($('#lDel')) $('#lDel').onclick = () => {
+      const n = Store.tasks.filter(t => t.listId === l.id).length;
+      Store.deleteList(l.id);
+      close();
+      toast(`'${l.name}'을 지웠습니다${n ? ` (할 일 ${n}개는 ${Store.lists[0].name}으로 옮김)` : ''}`);
+    };
+    $('#modal').hidden = false;
+    $('#modal').onclick = e => { if (e.target.id === 'modal') close(); };
+    setTimeout(() => $('#lName').focus(), 0);
+  }
+
+  /* ================= 빠른 추가 ================= */
+  const quick = $('#quick');
+  function openQuick(date, anchor) {
+    closePops();
+    let listId = Store.lists.some(l => l.id === Store.prefs.lastList) ? Store.prefs.lastList : Store.lists[0].id;
+    quick.innerHTML = `
+      <div class="ph">${D.label(date)}에 추가</div>
+      <input class="q-input" placeholder="할 일을 쓰고 Enter" maxlength="200">
+      <div class="chips">${Store.lists.map(l => `<button class="chip" data-id="${l.id}" style="--c:${l.color};--tint:${tint(l.color, .15)}"><i></i>${esc(l.name)}</button>`).join('')}</div>
+      <div class="q-hint">Enter 저장 · Esc 닫기</div>`;
+    const mark = () => quick.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c.dataset.id === listId));
+    mark();
+    quick.querySelector('.chips').onclick = e => { const c = e.target.closest('.chip'); if (!c) return; listId = c.dataset.id; mark(); quick.querySelector('input').focus(); };
+    const input = quick.querySelector('input');
+    input.onkeydown = e => {
+      if (e.key === 'Enter' && !e.isComposing) {
+        const title = input.value.trim();
+        if (!title) return;
+        Store.setPref('lastList', listId);
+        Store.addTask({ title, start: date, end: date, listId });
+        closePops();
+      }
+    };
+    placePop(quick, anchor);
+    input.focus();
+  }
+
+  function placePop(pop, anchor) {
+    pop.hidden = false;
+    const w = pop.offsetWidth, h = pop.offsetHeight;
+    let x = innerWidth / 2 - w / 2, y = innerHeight / 3;
+    if (anchor) {
+      const r = anchor.getBoundingClientRect();
+      x = r.left; y = r.top + 26;
+    }
+    pop.style.left = Math.max(8, Math.min(x, innerWidth - w - 8)) + 'px';
+    pop.style.top = Math.max(8, Math.min(y, innerHeight - h - 8)) + 'px';
+  }
+
+  function closePops() { quick.hidden = true; $('#dayPop').hidden = true; }
+
+  /* ================= 하루 목록(+N개) ================= */
+  function openDay(date, anchor) {
+    closePops();
+    const pop = $('#dayPop');
+    const hidden = new Set(Store.prefs.hidden);
+    const items = [];
+    Store.tasks.forEach(t => { if (!hidden.has(t.listId)) items.push(...expandTask(t, date, date)); });
+    items.sort(sortOcc);
+    const hols = holidaysIn(date, date).map(h => `<div class="day-item hol-item" style="--c:${HOL_COLOR}">
+        <span class="bar"></span><span class="t">${esc(h.name)}</span><span class="p-meta">${h.custom ? '직접 넣은 쉬는 날' : '공휴일'}</span></div>`).join('');
+    pop.innerHTML = `<div class="ph">${D.label(date)}</div>` + hols + items.map(o => {
+      const l = Store.list(o.task.listId);
+      return `<div class="day-item${o.done ? ' done' : ''}" data-key="${esc(o.key)}" style="--c:${l.color};--pc:${PRIO[o.task.priority].color}">
+        <span class="bar"></span><span class="ck${o.done ? ' on' : ''}"></span><span class="t">${esc(o.task.title) || '(제목 없음)'}</span>
+        ${!o.task.allDay && o.task.time ? `<span class="p-meta">${o.task.time}</span>` : ''}</div>`;
+    }).join('');
+    pop.onclick = e => {
+      const it = e.target.closest('.day-item'); if (!it || !it.dataset.key) return;
+      const [id, d] = it.dataset.key.split('|');
+      if (e.target.closest('.ck')) { Store.toggleDone(id, d); openDay(date, anchor); }
+      else { closePops(); openPanel(id, d); }
+    };
+    placePop(pop, anchor);
+  }
+
+  /* ================= 상세 창 ================= */
+  const panel = $('#panel');
+  let panelTask = null, panelDate = null;
+
+  function openPanel(id, date) {
+    closePops();
+    panelTask = id; panelDate = date;
+    renderPanel();
+    panel.classList.add('open');
+    panel.setAttribute('aria-hidden', 'false');
+  }
+  function closePanel() {
+    panel.classList.remove('open');
+    panel.setAttribute('aria-hidden', 'true');
+    panelTask = null;
+  }
+
+  function renderPanel() {
+    const t = Store.task(panelTask);
+    if (!t) { closePanel(); return; }
+    const rep = t.repeat !== 'none';
+    const done = rep ? t.doneDates.includes(panelDate) : t.done;
+    panel.innerHTML = `
+      <div class="p-top">
+        <span class="ck big${done ? ' on' : ''}" id="pCk" style="--pc:${PRIO[t.priority].color}" title="완료"></span>
+        <input class="p-title" id="pTitle" value="${esc(t.title)}" placeholder="제목" maxlength="200">
+        <button class="icon-btn" id="pClose" aria-label="닫기"><svg viewBox="0 0 16 16" width="16" height="16"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
+      </div>
+      <div class="p-sec"><div class="p-lab">함</div>
+        <div class="chips" id="pLists" style="margin:0">${Store.lists.map(l => `<button class="chip${l.id === t.listId ? ' on' : ''}" data-id="${l.id}" style="--c:${l.color};--tint:${tint(l.color, .15)}"><i></i>${esc(l.name)}</button>`).join('')}</div>
+      </div>
+      <div class="p-sec"><div class="p-lab">날짜</div>
+        <div class="p-row"><input type="date" id="pStart" value="${t.start}"> ~ <input type="date" id="pEnd" value="${t.end}"></div>
+        <div class="p-row" style="margin-top:8px">
+          <label><input type="checkbox" id="pAllDay" ${t.allDay ? 'checked' : ''}> 하루 종일</label>
+          ${t.allDay ? '' : `<input type="time" id="pTime" value="${t.time}"> ~ <input type="time" id="pEndTime" value="${t.endTime}">`}
+        </div>
+      </div>
+      <div class="p-sec"><div class="p-lab">반복</div>
+        <div class="p-row">
+          <select id="pRepeat">${REPEAT.map(([v, n]) => `<option value="${v}" ${t.repeat === v ? 'selected' : ''}>${n}</option>`).join('')}</select>
+          ${rep ? `<span>끝나는 날</span><input type="date" id="pUntil" value="${t.until}" min="${t.start}">` : ''}
+        </div>
+        ${rep ? `<div class="p-meta" style="margin-top:6px">지금 연 회차: ${D.label(panelDate)} · 체크는 이 회차에만 적용됩니다</div>` : ''}
+      </div>
+      <div class="p-sec"><div class="p-lab">우선순위</div>
+        <div class="prio" id="pPrio">${PRIO.map((p, i) => `<button data-p="${i}" class="${t.priority === i ? 'on' : ''}" style="--pc:${p.color}">${p.name}</button>`).join('')}</div>
+      </div>
+      <div class="p-sec"><div class="p-lab">메모</div>
+        <textarea class="p-note" id="pNote" placeholder="메모">${esc(t.note)}</textarea>
+      </div>
+      <div class="p-foot">
+        <button class="danger" id="pDel">${rep ? '반복 일정 전체 지우기' : '지우기'}</button>
+        <span class="p-meta">고친 내용은 바로 저장됩니다</span>
+      </div>`;
+
+    const up = patch => Store.updateTask(t.id, patch);
+    $('#pClose').onclick = closePanel;
+    $('#pCk').onclick = () => Store.toggleDone(t.id, panelDate);
+    $('#pTitle').oninput = e => up({ title: e.target.value });
+    $('#pLists').onclick = e => { const c = e.target.closest('.chip'); if (c) up({ listId: c.dataset.id }); };
+    $('#pStart').onchange = e => {
+      if (!e.target.value) return;
+      const len = D.diff(t.start, t.end);
+      panelDate = rep ? panelDate : e.target.value;
+      up({ start: e.target.value, end: D.addDays(e.target.value, len) });
+    };
+    $('#pEnd').onchange = e => { if (e.target.value) up({ end: D.max(e.target.value, t.start) }); };
+    $('#pAllDay').onchange = e => up({ allDay: e.target.checked, time: e.target.checked ? '' : (t.time || '09:00') });
+    if ($('#pTime')) $('#pTime').onchange = e => up({ time: e.target.value });
+    if ($('#pEndTime')) $('#pEndTime').onchange = e => up({ endTime: e.target.value });
+    $('#pRepeat').onchange = e => up({ repeat: e.target.value, doneDates: [], done: false });
+    if ($('#pUntil')) $('#pUntil').onchange = e => up({ until: e.target.value });
+    $('#pPrio').onclick = e => { const b = e.target.closest('button'); if (b) up({ priority: +b.dataset.p }); };
+    $('#pNote').oninput = e => up({ note: e.target.value });
+    $('#pDel').onclick = () => { closePanel(); deleteWithUndo(t.id); };
+  }
+
+  function deleteWithUndo(id) {
+    if (panelTask === id) closePanel();
+    const removed = Store.deleteTask(id);
+    if (removed) toast(`'${removed.title || '제목 없음'}'을 지웠습니다`, '되돌리기', () => Store.restoreTask(removed));
+  }
+
+  /* ================= 오른쪽 클릭 메뉴 ================= */
+  const ctxMenu = document.createElement('div');
+  ctxMenu.className = 'ctx';
+  ctxMenu.hidden = true;
+  document.body.appendChild(ctxMenu);
+  function closeCtx() { ctxMenu.hidden = true; }
+  function openCtx(id, x, y) {
+    const t = Store.task(id); if (!t) return;
+    const rep = t.repeat && t.repeat !== 'none';
+    ctxMenu.innerHTML = `<button class="danger-item">${rep ? '반복 일정 전체 지우기' : '지우기'}</button>`;
+    ctxMenu.firstChild.onclick = () => { closeCtx(); closePops(); deleteWithUndo(id); };
+    ctxMenu.hidden = false;
+    ctxMenu.style.left = Math.min(x, innerWidth - ctxMenu.offsetWidth - 4) + 'px';
+    ctxMenu.style.top = Math.min(y, innerHeight - ctxMenu.offsetHeight - 4) + 'px';
+  }
+  document.addEventListener('pointerdown', e => { if (!ctxMenu.hidden && !ctxMenu.contains(e.target)) closeCtx(); });
+  window.addEventListener('resize', closeCtx);
+  window.addEventListener('blur', closeCtx);
+
+  /* ================= 토스트(아래 알림) ================= */
+  let toastTimer;
+  function toast(msg, actionLabel, action) {
+    const el = $('#toast');
+    el.innerHTML = `<span>${esc(msg)}</span>${actionLabel ? `<button>${esc(actionLabel)}</button>` : ''}`;
+    el.hidden = false;
+    if (actionLabel) el.querySelector('button').onclick = () => { action(); el.hidden = true; };
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 5000);
+  }
+
+  /* ================= 달력 누르기·끌기 ================= */
+  function dateAt(x, y) {
+    const rows = weeksEl.children;
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i].getBoundingClientRect();
+      if (y >= r.top && y < r.bottom) {
+        const col = Math.max(0, Math.min(6, Math.floor((x - r.left) / (r.width / 7))));
+        return D.addDays(grid.start, i * 7 + col);
+      }
+    }
+    return null;
+  }
+
+  weeksEl.addEventListener('click', e => {
+    if (suppressClick) return;
+    const ev = e.target.closest('.ev');
+    if (ev) {
+      const o = occMap.get(ev.dataset.key); if (!o) return;
+      if (o.holiday) { if (o.custom) openHolidayManager(o.date); return; }
+      if (e.target.closest('.ck')) Store.toggleDone(o.task.id, o.date);
+      else openPanel(o.task.id, o.date);
+      return;
+    }
+    const more = e.target.closest('.more');
+    if (more) { openDay(more.dataset.date, more); return; }
+    const cell = e.target.closest('.cell');
+    if (cell) openQuick(cell.dataset.date, cell);
+  });
+
+  let drag = null, swipe = null;
+  weeksEl.addEventListener('pointerdown', e => {
+    swipe = { x: e.clientX, y: e.clientY, touch: e.pointerType !== 'mouse' };
+    const ev = e.target.closest('.ev');
+    if (!ev || e.target.closest('.ck') || e.button > 0) return;
+    const o = occMap.get(ev.dataset.key); if (!o || o.holiday) return;
+    drag = { ev, o, grab: dateAt(e.clientX, e.clientY), x: e.clientX, y: e.clientY, active: false, touch: e.pointerType !== 'mouse', timer: null, target: null };
+    if (drag.touch) drag.timer = setTimeout(() => startDrag(drag.x, drag.y), 300);
+  });
+
+  function startDrag(x, y) {
+    if (!drag) return;
+    drag.active = true;
+    swipe = null;
+    closePops();
+    const r = drag.ev.getBoundingClientRect();
+    const g = drag.ev.cloneNode(true);
+    g.classList.add('ghost');
+    g.style.width = Math.min(r.width, weeksEl.clientWidth / 7) + 'px';
+    g.style.height = r.height + 'px';
+    document.body.appendChild(g);
+    drag.ghost = g;
+    drag.ev.classList.add('dragging');
+    if (navigator.vibrate) navigator.vibrate(10);
+    moveDrag(x, y);
+  }
+
+  function moveDrag(x, y) {
+    drag.ghost.style.left = (x - 12) + 'px';
+    drag.ghost.style.top = (y - 10) + 'px';
+    const target = dateAt(x, y);
+    if (target === drag.target) return;
+    drag.target = target;
+    weeksEl.querySelectorAll('.cell.drop').forEach(c => c.classList.remove('drop'));
+    if (!target || !drag.grab) return;
+    const delta = D.diff(drag.grab, target);
+    const s = D.addDays(drag.o.date, delta), en = D.addDays(drag.o.end, delta);
+    weeksEl.querySelectorAll('.cell').forEach(c => { if (c.dataset.date >= s && c.dataset.date <= en) c.classList.add('drop'); });
+  }
+
+  window.addEventListener('pointermove', e => {
+    if (!drag) return;
+    const dist = Math.hypot(e.clientX - drag.x, e.clientY - drag.y);
+    if (!drag.active) {
+      if (drag.touch) { if (dist > 8) { clearTimeout(drag.timer); drag = null; } return; }
+      if (dist > 5) startDrag(e.clientX, e.clientY); else return;
+    }
+    e.preventDefault();
+    moveDrag(e.clientX, e.clientY);
+  }, { passive: false });
+
+  function endPointer(e, cancelled) {
+    if (drag) {
+      clearTimeout(drag.timer);
+      if (drag.active) {
+        const target = cancelled ? null : dateAt(e.clientX, e.clientY);
+        drag.ghost.remove();
+        drag.ev.classList.remove('dragging');
+        weeksEl.querySelectorAll('.cell.drop').forEach(c => c.classList.remove('drop'));
+        suppressClick = true;
+        setTimeout(() => { suppressClick = false; }, 50);
+        if (target && drag.grab) {
+          const delta = D.diff(drag.grab, target);
+          if (delta) {
+            const t = drag.o.task;
+            Store.updateTask(t.id, {
+              start: D.addDays(t.start, delta),
+              end: D.addDays(t.end, delta),
+              doneDates: t.doneDates.map(d => D.addDays(d, delta)),
+            });
+          }
+        }
+      }
+      drag = null;
+      return;
+    }
+    if (swipe && swipe.touch && !cancelled) {
+      const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y;
+      if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 2) {
+        suppressClick = true;
+        setTimeout(() => { suppressClick = false; }, 50);
+        go(dx < 0 ? 1 : -1);
+      }
+    }
+    swipe = null;
+  }
+  window.addEventListener('pointerup', e => endPointer(e, false));
+  window.addEventListener('pointercancel', e => endPointer(e, true));
+  weeksEl.addEventListener('contextmenu', e => {
+    const ev = e.target.closest('.ev'); if (!ev) return;
+    e.preventDefault();
+    if (drag && drag.active) return;
+    const o = occMap.get(ev.dataset.key);
+    if (o && !o.holiday) openCtx(o.task.id, e.clientX, e.clientY);
+  });
+  $('#dayPop').addEventListener('contextmenu', e => {
+    const it = e.target.closest('.day-item'); if (!it || !it.dataset.key) return;
+    e.preventDefault();
+    openCtx(it.dataset.key.split('|')[0], e.clientX, e.clientY);
+  });
+
+  /* ================= 이동·단축키 ================= */
+  function go(n) {
+    const d = new Date(view.y, view.m + n, 1);
+    view.y = d.getFullYear(); view.m = d.getMonth();
+    closePops();
+    render();
+  }
+  $('#prevBtn').onclick = () => go(-1);
+  $('#nextBtn').onclick = () => go(1);
+  $('#todayBtn').onclick = () => { const d = D.parse(D.today()); view.y = d.getFullYear(); view.m = d.getMonth(); render(); };
+  $('#addBtn').onclick = e => {
+    const first = D.key(new Date(view.y, view.m, 1));
+    const inView = today.slice(0, 7) === first.slice(0, 7);
+    openQuick(inView ? today : first, null);
+  };
+
+  document.addEventListener('keydown', e => {
+    const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+    if (e.key === 'Escape') {
+      if (!ctxMenu.hidden) closeCtx();
+      else if (!$('#modal').hidden) $('#modal').hidden = true;
+      else if (!quick.hidden || !$('#dayPop').hidden) closePops();
+      else if (panelTask) closePanel();
+      return;
+    }
+    if (typing || !$('#modal').hidden) return;
+    if (e.key === 'ArrowLeft') go(-1);
+    else if (e.key === 'ArrowRight') go(1);
+    else if (e.key === 't' || e.key === 'T') $('#todayBtn').click();
+  });
+
+  document.addEventListener('pointerdown', e => {
+    for (const pop of [quick, $('#dayPop')]) {
+      if (!pop.hidden && !pop.contains(e.target) && !e.target.closest('.cell,.more,#addBtn')) pop.hidden = true;
+    }
+  });
+
+  /* ================= 동기화(로그인) ================= */
+  const SYNC_MSG = {
+    'auth/invalid-credential': '이메일이나 비밀번호가 틀렸습니다.',
+    'auth/invalid-email': '이메일 모양이 맞지 않습니다.',
+    'auth/user-not-found': '이메일이나 비밀번호가 틀렸습니다.',
+    'auth/wrong-password': '이메일이나 비밀번호가 틀렸습니다.',
+    'auth/email-already-in-use': '이미 만든 계정입니다. 로그인을 눌러 주세요.',
+    'auth/weak-password': '비밀번호는 6자 이상이어야 합니다.',
+    'auth/network-request-failed': '인터넷 연결을 확인해 주세요.',
+    'auth/too-many-requests': '너무 여러 번 시도했습니다. 잠시 뒤에 다시 해 주세요.',
+    'auth/operation-not-allowed': 'Firebase에서 이메일 로그인이 아직 켜져 있지 않습니다.',
+    'auth/admin-restricted-operation': '새 계정 만들기가 막혀 있습니다(Firebase 설정).',
+  };
+
+  function renderSync() {
+    const box = $('#syncBox'); if (!box) return;
+    const s = window.SyncState || {};
+    let html;
+    if (location.protocol === 'file:') {
+      html = '<span class="dot"></span>파일로 열어서 이 기기에만 저장됩니다';
+    } else if (!s.state) {
+      html = '<span class="dot"></span>동기화 준비 중…';
+    } else if (s.state === 'nocfg') {
+      html = '<span class="dot"></span>동기화 설정 전 · 이 기기에만 저장';
+    } else if (!s.signedIn) {
+      html = '<span class="dot"></span>로그인하면 다른 기기와 맞춰집니다<br><button class="btn" id="syncLogin">로그인</button>';
+    } else {
+      const map = {
+        synced: ['ok', '동기화됨'], saving: ['busy', '저장 중…'], merging: ['busy', '처음 맞추는 중…'],
+        offline: ['busy', '인터넷 없음 · 연결되면 맞춰집니다'], error: ['bad', '동기화 오류'],
+      };
+      const [cls, txt] = map[s.state] || ['busy', '연결 중…'];
+      html = `<span class="dot ${cls}"></span>${txt}${s.state === 'error' && s.message ? `<br><span class="p-meta">${esc(s.message)}</span>` : ''}
+        <br><span class="em">${esc(s.email)}</span><br><button class="link" id="syncLogout">로그아웃</button>`;
+    }
+    box.innerHTML = html;
+    if ($('#syncLogin')) $('#syncLogin').onclick = openLogin;
+    if ($('#syncLogout')) $('#syncLogout').onclick = () => {
+      window.Sync.logout();
+      toast('로그아웃했습니다. 이 기기의 일정은 그대로 남습니다.');
+    };
+  }
+  window.addEventListener('sync-status', renderSync);
+
+  function openLogin() {
+    if (!window.Sync) return;
+    const box = $('#modalBox');
+    box.innerHTML = `
+      <h3>로그인</h3>
+      <div class="p-meta" style="margin-bottom:10px">같은 계정으로 로그인한 아이폰·맥·윈도우가 같은 일정을 봅니다.</div>
+      <input class="q-input" id="lgEmail" type="email" placeholder="이메일" autocomplete="username">
+      <input class="q-input" id="lgPw" type="password" placeholder="비밀번호 (6자 이상)" autocomplete="current-password" style="margin-top:8px">
+      <div class="m-err" id="lgErr"></div>
+      <button class="link" id="lgReset">비밀번호를 잊었어요</button>
+      <div class="m-foot">
+        <button class="btn" id="lgSignup">처음이면 계정 만들기</button>
+        <button class="btn primary" id="lgLogin">로그인</button>
+      </div>`;
+    const err = m => { $('#lgErr').textContent = m; };
+    const run = async (fn, okMsg) => {
+      const e = $('#lgEmail').value.trim(), p = $('#lgPw').value;
+      if (!e || (fn !== 'reset' && !p)) { err('이메일과 비밀번호를 넣어 주세요.'); return; }
+      err('');
+      box.querySelectorAll('button').forEach(b => { b.disabled = true; });
+      try {
+        await (fn === 'reset' ? window.Sync.reset(e) : window.Sync[fn](e, p));
+        if (fn === 'reset') err('비밀번호 바꾸는 메일을 보냈습니다.');
+        else { $('#modal').hidden = true; toast(okMsg); }
+      } catch (x) {
+        err(SYNC_MSG[x.code] || ('문제가 생겼습니다: ' + (x.code || x.message)));
+      }
+      box.querySelectorAll('button').forEach(b => { b.disabled = false; });
+    };
+    $('#lgLogin').onclick = () => run('login', '로그인했습니다. 일정을 맞추는 중입니다.');
+    $('#lgSignup').onclick = () => run('signup', '계정을 만들었습니다. 이 기기의 일정을 올리는 중입니다.');
+    $('#lgReset').onclick = () => run('reset');
+    $('#lgPw').onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) run('login', '로그인했습니다. 일정을 맞추는 중입니다.'); };
+    $('#modal').hidden = false;
+    $('#modal').onclick = e => { if (e.target.id === 'modal') $('#modal').hidden = true; };
+    setTimeout(() => $('#lgEmail').focus(), 0);
+  }
+
+  /* ================= 백업 ================= */
+  $('#exportBtn').onclick = () => {
+    const blob = new Blob([Store.exportJSON()], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `monthly-planner-backup-${D.today().replace(/-/g, '')}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  $('#importFile').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const old = Store.importJSON(await f.text());
+      toast('백업을 불러왔습니다', '되돌리기', () => Store.replaceRaw(old));
+    } catch (err) {
+      toast('불러오지 못했습니다: ' + err.message);
+    }
+    e.target.value = '';
+  };
+
+  /* ================= 시작 ================= */
+  Store.onChange(() => { render(); renderSide(); if (panelTask && panel.classList.contains('open')) refreshPanel(); });
+
+  // 상세 창은 글자를 치는 중이면 다시 그리지 않는다(커서가 튀지 않게).
+  function refreshPanel() {
+    const a = document.activeElement;
+    if (a && panel.contains(a) && (a.id === 'pTitle' || a.id === 'pNote')) return;
+    renderPanel();
+  }
+
+  let rz;
+  window.addEventListener('resize', () => { cancelAnimationFrame(rz); rz = requestAnimationFrame(render); });
+  loadPublicHolidays();
+  renderSide();
+  render();
+
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+})();
