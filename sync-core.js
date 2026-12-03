@@ -6,6 +6,7 @@ function createSync(store, backend, opts) {
   opts = opts || {};
   const COLLS = ['lists', 'tasks', 'holidays'];
   const MKEY = 'monthly-planner.mergedUid';
+  const OKEY = 'monthly-planner.ownerUid'; // 이 기기 일정의 주인 계정
   const ls = opts.storage || localStorage;
   const emit = s => { if (opts.onStatus) opts.onStatus(s); };
   const stable = o => JSON.stringify(o, Object.keys(o).sort());
@@ -49,6 +50,23 @@ function createSync(store, backend, opts) {
 
   // 이 기기에서 처음 로그인할 때: 인터넷 것 + 이 기기에만 있던 것을 합친다.
   function merge() {
+    // 이 기기 일정이 다른 계정 것이면 합치지 않고 이 계정의 인터넷 일정만 쓴다(남의 일정이 섞여 올라가지 않게).
+    const owner = ls.getItem(OKEY);
+    if (owner && owner !== uid) {
+      COLLS.forEach(c => { synced[c] = mapOf(remote[c]); });
+      applying = true;
+      store.replaceCollections({
+        lists: remote.lists.length ? remote.lists : [
+          { id: 'inbox', name: '기본함', color: '#4772FA' }, { id: 'personal', name: '개인함', color: '#3DBE8B' }],
+        tasks: remote.tasks, holidays: remote.holidays,
+      });
+      applying = false;
+      merged = true;
+      ls.setItem(MKEY, uid); ls.setItem(OKEY, uid);
+      push(); // 함이 비어 있던 새 계정이면 기본 함만 올라간다
+      emit({ state: 'synced' });
+      return;
+    }
     const rl = remote.lists, idMap = {};
     const lists = rl.slice();
     store.raw('lists').forEach(l => {
@@ -70,7 +88,7 @@ function createSync(store, backend, opts) {
     store.replaceCollections({ lists: lists.length ? lists : store.raw('lists'), tasks, holidays });
     applying = false;
     merged = true;
-    ls.setItem(MKEY, uid);
+    ls.setItem(MKEY, uid); ls.setItem(OKEY, uid);
     push(); // 이 기기에만 있던 것을 올린다
     emit({ state: 'synced' });
   }
