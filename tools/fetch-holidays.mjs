@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // GitHub에서는 Secrets, 이 PC에서는 tools/.holiday-key 파일(기록에 올리지 않음)에서 키를 읽는다.
-let KEY = process.env.HOLIDAY_API_KEY;
+let KEY = (process.env.HOLIDAY_API_KEY || '').trim();
 if (!KEY) { try { KEY = fs.readFileSync(path.join(HERE, '.holiday-key'), 'utf8').trim(); } catch { /* 없음 */ } }
 const BASE = process.env.HOLIDAY_API_BASE
   || 'https://apis.data.go.kr/B090041/openapi/service/SpcdeInfoService/getRestDeInfo';
