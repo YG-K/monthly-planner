@@ -1,5 +1,5 @@
 // 인터넷이 끊겨도 앱이 열리도록 앱 파일을 기기에 담아 둔다.
-const CACHE = 'monthly-planner-v7';
+const CACHE = 'monthly-planner-v8';
 const FILES = ['./', 'index.html', 'style.css', 'dates.js', 'store.js', 'app.js', 'manifest.webmanifest', 'icon.svg', 'holidays.js', 'firebase-config.js', 'sync-core.js', 'sync.js', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {

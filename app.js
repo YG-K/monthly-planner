@@ -293,13 +293,14 @@
     closePops();
     let listId = Store.lists.some(l => l.id === Store.prefs.lastList) ? Store.prefs.lastList : Store.lists[0].id;
     quick.innerHTML = `
-      <div class="ph">${D.label(date)}에 추가</div>
+      <div class="ph q-head"><span>${D.label(date)}에 추가</span><button class="icon-btn" id="qClose" aria-label="닫기"><svg viewBox="0 0 16 16" width="16" height="16"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div>
       <input class="q-input" placeholder="할 일을 쓰고 Enter" maxlength="200">
       <div class="chips">${Store.lists.map(l => `<button class="chip" data-id="${l.id}" style="--c:${l.color};--tint:${tint(l.color, .15)}"><i></i>${esc(l.name)}</button>`).join('')}</div>
       <div class="q-hint">Enter 저장 · Esc 닫기</div>`;
     const mark = () => quick.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c.dataset.id === listId));
     mark();
     quick.querySelector('.chips').onclick = e => { const c = e.target.closest('.chip'); if (!c) return; listId = c.dataset.id; mark(); quick.querySelector('input').focus(); };
+    $('#qClose').onclick = closePops;
     const input = quick.querySelector('input');
     input.onkeydown = e => {
       if (e.key === 'Enter' && !e.isComposing) {
