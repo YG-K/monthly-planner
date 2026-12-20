@@ -293,7 +293,7 @@
     closePops();
     let listId = Store.lists.some(l => l.id === Store.prefs.lastList) ? Store.prefs.lastList : Store.lists[0].id;
     quick.innerHTML = `
-      <div class="ph q-head"><span>${D.label(date)}에 추가</span><button class="icon-btn" id="qClose" aria-label="닫기"><svg viewBox="0 0 16 16" width="16" height="16"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div>
+      <div class="ph q-head"><button class="icon-btn" id="qClose" aria-label="닫기"><svg viewBox="0 0 16 16" width="16" height="16"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button><span>${D.label(date)}에 추가</span></div>
       <input class="q-input" placeholder="할 일을 쓰고 Enter" maxlength="200">
       <div class="chips">${Store.lists.map(l => `<button class="chip" data-id="${l.id}" style="--c:${l.color};--tint:${tint(l.color, .15)}"><i></i>${esc(l.name)}</button>`).join('')}</div>
       <div class="q-hint">Enter 저장 · Esc 닫기</div>`;
@@ -380,9 +380,9 @@
     const done = rep ? t.doneDates.includes(panelDate) : t.done;
     panel.innerHTML = `
       <div class="p-top">
+        <button class="icon-btn" id="pClose" aria-label="닫기"><svg viewBox="0 0 16 16" width="16" height="16"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
         <span class="ck big${done ? ' on' : ''}" id="pCk" style="--pc:${PRIO[t.priority].color}" title="완료"></span>
         <input class="p-title" id="pTitle" value="${esc(t.title)}" placeholder="제목" maxlength="200">
-        <button class="icon-btn" id="pClose" aria-label="닫기"><svg viewBox="0 0 16 16" width="16" height="16"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
       </div>
       <div class="p-sec"><div class="p-lab">함</div>
         <div class="chips" id="pLists" style="margin:0">${Store.lists.map(l => `<button class="chip${l.id === t.listId ? ' on' : ''}" data-id="${l.id}" style="--c:${l.color};--tint:${tint(l.color, .15)}"><i></i>${esc(l.name)}</button>`).join('')}</div>
