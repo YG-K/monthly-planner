@@ -742,11 +742,29 @@
     else if (e.key === 't' || e.key === 'T') $('#todayBtn').click();
   });
 
+  // 새 일정 창·하루 목록·상세 창이 열려 있을 때 바깥을 누르면 창만 닫는다.
+  // 그 한 번의 누름은 다른 동작(새 창 열기·끌기 등)으로 이어지지 않게 막는다.
+  let swallowClick = false, swallowTimer = null;
   document.addEventListener('pointerdown', e => {
-    for (const pop of [quick, $('#dayPop')]) {
-      if (!pop.hidden && !pop.contains(e.target) && !e.target.closest('.cell,.more,#addBtn')) pop.hidden = true;
-    }
-  });
+    swallowClick = false;
+    const t = e.target;
+    if (t.closest('#modal, #toast') || ctxMenu.contains(t)) return;
+    const pops = [quick, $('#dayPop')].filter(p => !p.hidden);
+    const panelOpen = panel.classList.contains('open');
+    const inside = pops.some(p => p.contains(t)) || (panelOpen && panel.contains(t));
+    if (inside || (!pops.length && !panelOpen)) return;
+    closePops();
+    if (panelOpen && !panel.contains(t)) closePanel();
+    e.stopPropagation();
+    swallowClick = true;
+    clearTimeout(swallowTimer);
+    swallowTimer = setTimeout(() => { swallowClick = false; }, 600);
+  }, true);
+  document.addEventListener('click', e => {
+    if (!swallowClick) return;
+    swallowClick = false;
+    e.stopPropagation(); e.preventDefault();
+  }, true);
 
   /* ================= 동기화(로그인) ================= */
   const SYNC_MSG = {
