@@ -21,10 +21,26 @@ const pad = n => String(n).padStart(2, '0');
 const thisYear = new Date().getFullYear();
 const years = [thisYear - 1, thisYear, thisYear + 1, thisYear + 2];
 
+// 연결이 막히거나 서버가 일시 오류(429·5xx)를 내면 쉬었다가 다시 시도한다. 키 오류 등은 바로 돌려준다.
+const WAITS = [5, 15, 30]; // 다시 시도하기 전에 쉬는 시간(초)
+async function fetchText(url, label) {
+  for (let i = 0; ; i++) {
+    let why;
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(30000) });
+      const text = await res.text();
+      if (res.status !== 429 && res.status < 500) return text;
+      why = `서버 오류 ${res.status}`;
+    } catch (e) { why = e.cause?.code || e.name; }
+    if (i >= WAITS.length) throw new Error(`${label}: ${i + 1}번 시도했지만 실패 (${why})`);
+    console.warn(`${label}: ${why}, ${WAITS[i]}초 뒤 다시 시도 (${i + 1}/${WAITS.length})`);
+    await new Promise(r => setTimeout(r, WAITS[i] * 1000));
+  }
+}
+
 async function fetchMonth(year, month) {
   const q = new URLSearchParams({ serviceKey: KEY, solYear: String(year), solMonth: pad(month), numOfRows: '50', _type: 'json' });
-  const res = await fetch(`${BASE}?${q}`);
-  const text = await res.text();
+  const text = await fetchText(`${BASE}?${q}`, `${year}-${pad(month)}`);
   let j;
   try { j = JSON.parse(text); } catch {
     // 키가 틀리면 JSON 대신 XML 오류가 온다.
