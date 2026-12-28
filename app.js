@@ -60,28 +60,43 @@
   let grid = { start: today, weeks: 5 };
   let occMap = new Map();
   let suppressClick = false;
+  let slide = null; // 손가락으로 달력을 위아래로 미는 중
 
   /* ================= 달력 그리기 ================= */
-  function render() {
-    refreshOff();
-    if (view.start) { // 화면 한가운데 날짜가 속한 달을 제목으로 쓴다
-      const mid = D.parse(D.addDays(view.start, Math.floor(view.weeks * 7 / 2)));
-      view.y = mid.getFullYear(); view.m = mid.getMonth();
-    }
+  // 화면 한가운데 날짜가 속한 달을 제목으로 쓴다
+  function monthFrom(start, weeks) {
+    const mid = D.parse(D.addDays(start, Math.floor(weeks * 7 / 2)));
+    view.y = mid.getFullYear(); view.m = mid.getMonth();
+  }
+  function showTitle() {
     $('#title').textContent = `${view.y}년 ${view.m + 1}월`;
     document.title = `${view.y}년 ${view.m + 1}월 · 월간 일정`;
+  }
+
+  function render() {
+    if (slide && !slide.settling) return; // 손가락으로 미는 중이면 손을 뗀 뒤에 그린다
+    if (slide) { clearTimeout(slide.timer); slide = null; weeksEl.classList.remove('sliding', 'settle'); }
+    refreshOff();
+    if (view.start) monthFrom(view.start, view.weeks);
+    showTitle();
 
     const first = new Date(view.y, view.m, 1);
     const daysIn = new Date(view.y, view.m + 1, 0).getDate();
     const weeks = view.start ? view.weeks : Math.ceil((first.getDay() + daysIn) / 7);
     const start = view.start || D.addDays(D.key(first), -first.getDay());
-    const end = D.addDays(start, weeks * 7 - 1);
     grid = { start, weeks };
+    const { html, occs } = rowsHTML(start, weeks);
+    occMap = new Map(occs.map(o => [o.key, o]));
+    weeksEl.innerHTML = html;
+  }
 
+  // start 부터 weeks 줄을 그린다. 한 줄 높이는 지금 화면(grid.weeks 줄)에 맞춘다.
+  function rowsHTML(start, weeks) {
+    const end = D.addDays(start, weeks * 7 - 1);
     const cs = getComputedStyle(document.documentElement);
     const laneH = parseFloat(cs.getPropertyValue('--lane'));
     const numH = parseFloat(cs.getPropertyValue('--daynum'));
-    const rowH = weeksEl.clientHeight / weeks;
+    const rowH = weeksEl.clientHeight / grid.weeks;
     const lanesFit = Math.max(1, Math.floor((rowH - numH - 2) / laneH));
 
     const hidden = new Set(Store.prefs.hidden);
@@ -90,7 +105,6 @@
     const hols = holidaysIn(start, end);
     const offDays = new Set(hols.map(h => h.date));
     occs.push(...hols);
-    occMap = new Map(occs.map(o => [o.key, o]));
 
     let html = '';
     for (let w = 0; w < weeks; w++) {
@@ -108,7 +122,7 @@
       }
       html += `<div class="week" data-w="${w}"><div class="bg">${bg}</div><div class="fg">${layoutWeek(ws, we, occs, lanesFit)}</div></div>`;
     }
-    weeksEl.innerHTML = html;
+    return { html, occs };
   }
 
   function sortOcc(a, b) {
@@ -745,7 +759,7 @@
 
   let drag = null, swipe = null;
   weeksEl.addEventListener('pointerdown', e => {
-    if (!e.isPrimary) { swipe = null; return; } // 두 손가락은 쓸기로 치지 않는다
+    if (slide || !e.isPrimary) { swipe = null; endSlide(true); return; } // 두 손가락은 쓸기로 치지 않는다
     swipe = { x: e.clientX, y: e.clientY, touch: e.pointerType !== 'mouse' };
     const ev = e.target.closest('.ev');
     if (!ev || e.target.closest('.ck') || e.button > 0) return;
@@ -803,6 +817,56 @@
     moveDrag(e.clientX, e.clientY);
   }, { passive: false });
 
+  /* ---------- 손가락으로 위아래로 밀기: 달력이 손가락을 따라오고, 떼면 가까운 주에 맞춘다 ---------- */
+  window.addEventListener('pointermove', e => {
+    if (!swipe || !swipe.touch || drag || !e.isPrimary) return;
+    const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y;
+    if (!swipe.axis) {
+      if (Math.hypot(dx, dy) < 10) return;
+      swipe.axis = Math.abs(dy) > Math.abs(dx) ? 'y' : 'x'; // 처음 움직인 방향으로 정한다
+      if (swipe.axis === 'y') startSlide();
+    }
+    if (slide && !slide.settling) moveSlide(dy);
+  });
+  function startSlide() {
+    closePops();
+    const n = grid.weeks;
+    slide = { n, rowH: weeksEl.clientHeight / n, dy: 0, k: 0, settling: false, timer: null };
+    // 위아래로 한 화면씩 더 붙인다. 누르고 있는 줄을 지우면 아이폰에서 손가락 신호가 끊길 수 있어 있던 줄은 그대로 둔다.
+    weeksEl.insertAdjacentHTML('afterbegin', rowsHTML(D.addDays(grid.start, -n * 7), n).html);
+    weeksEl.insertAdjacentHTML('beforeend', rowsHTML(D.addDays(grid.start, n * 7), n).html);
+    weeksEl.style.setProperty('--rowh', slide.rowH + 'px');
+    weeksEl.classList.add('sliding');
+  }
+  function moveSlide(dy) {
+    const max = slide.n * slide.rowH;
+    slide.dy = Math.max(-max, Math.min(max, dy));
+    weeksEl.style.setProperty('--y', (slide.dy - max) + 'px');
+    slideTo(-Math.round(slide.dy / slide.rowH));
+  }
+  // k 주 옮긴 화면에 맞게 제목과 흐린 날짜를 바꾼다
+  function slideTo(k) {
+    if (k === slide.k) return;
+    slide.k = k;
+    monthFrom(D.addDays(grid.start, k * 7), slide.n);
+    showTitle();
+    weeksEl.querySelectorAll('.cell').forEach(c => c.classList.toggle('other', +c.dataset.date.slice(5, 7) !== view.m + 1));
+  }
+  function endSlide(cancelled) {
+    if (!slide || slide.settling) return;
+    if (cancelled) slideTo(0);
+    else if (!slide.k && Math.abs(slide.dy) > 40) slideTo(slide.dy < 0 ? 1 : -1); // 짧게 튕겨도 한 주는 넘긴다
+    const { k, n, rowH } = slide;
+    weeksEl.classList.add('settle');
+    weeksEl.style.setProperty('--y', (-(n + k) * rowH) + 'px');
+    if (k) {
+      view.start = D.addDays(grid.start, k * 7); view.weeks = n;
+      grid = { start: view.start, weeks: n };
+    }
+    slide.settling = true;
+    slide.timer = setTimeout(render, 130);
+  }
+
   function endPointer(e, cancelled) {
     if (drag) {
       clearTimeout(drag.timer);
@@ -828,16 +892,16 @@
       drag = null;
       return;
     }
-    if (swipe && swipe.touch && !cancelled) {
+    if (slide) {
+      endSlide(cancelled);
+      suppressClick = true;
+      setTimeout(() => { suppressClick = false; }, 50);
+    } else if (swipe && swipe.touch && !cancelled) {
       const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y;
       if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 2) {
         suppressClick = true;
         setTimeout(() => { suppressClick = false; }, 50);
         go(dx < 0 ? 1 : -1);
-      } else if (Math.abs(dy) > 40 && Math.abs(dy) > Math.abs(dx) * 1.5) { // 쓸어 올리면 다음 주, 내리면 이전 주
-        suppressClick = true;
-        setTimeout(() => { suppressClick = false; }, 50);
-        goWeek(dy < 0 ? 1 : -1);
       }
     }
     swipe = null;

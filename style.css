@@ -42,7 +42,9 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .dow { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); height: var(--dow); align-items: center; text-align: center; font-size: 12px; color: var(--sub); }
 
 /* ---------- 달력 ---------- */
-.weeks { flex: 1; display: flex; flex-direction: column; min-height: 0; border-top: 1px solid var(--line); touch-action: none; }
+.weeks { flex: 1; display: flex; flex-direction: column; min-height: 0; border-top: 1px solid var(--line); touch-action: none; overflow: hidden; }
+.weeks.sliding .week { flex: none; height: var(--rowh); transform: translateY(var(--y)); }
+.weeks.settle .week { transition: transform .12s ease-out; }
 .week { flex: 1 1 0; position: relative; min-height: 0; border-bottom: 1px solid var(--line); overflow: hidden; }
 .week:last-child { border-bottom: 0; }
 .bg { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
