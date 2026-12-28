@@ -745,6 +745,7 @@
 
   let drag = null, swipe = null;
   weeksEl.addEventListener('pointerdown', e => {
+    if (!e.isPrimary) { swipe = null; return; } // 두 손가락은 쓸기로 치지 않는다
     swipe = { x: e.clientX, y: e.clientY, touch: e.pointerType !== 'mouse' };
     const ev = e.target.closest('.ev');
     if (!ev || e.target.closest('.ck') || e.button > 0) return;
@@ -833,6 +834,10 @@
         suppressClick = true;
         setTimeout(() => { suppressClick = false; }, 50);
         go(dx < 0 ? 1 : -1);
+      } else if (Math.abs(dy) > 40 && Math.abs(dy) > Math.abs(dx) * 1.5) { // 쓸어 올리면 다음 주, 내리면 이전 주
+        suppressClick = true;
+        setTimeout(() => { suppressClick = false; }, 50);
+        goWeek(dy < 0 ? 1 : -1);
       }
     }
     swipe = null;
