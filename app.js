@@ -180,12 +180,26 @@
     const hidden = new Set(Store.prefs.hidden);
     const counts = {};
     Store.tasks.forEach(t => { counts[t.listId] = (counts[t.listId] || 0) + 1; });
-    $('#lists').innerHTML = Store.lists.map(l => `
-      <li data-id="${l.id}" class="${hidden.has(l.id) ? 'off' : ''}" style="--c:${l.color}">
+    const def = Store.defaultList, folders = Store.folders, folded = new Set(Store.prefs.folded);
+    const folderOf = l => (folders.some(f => f.id === l.folder) ? l.folder : ''); // 없어진 폴더면 밖에 있는 것으로 본다
+    const row = l => `
+      <li data-id="${l.id}" data-in="${folderOf(l)}" class="${hidden.has(l.id) ? 'off' : ''}" style="--c:${l.color}">
         <button class="sw" title="달력에 보이기/숨기기" aria-label="${esc(l.name)} 보이기/숨기기"></button>
-        <span class="nm" title="이름·색 바꾸기">${esc(l.name)}</span>
+        <span class="nm" title="누르면 고치기, 끌면 폴더로 옮기기">${esc(l.name)}</span>
+        ${def === l ? '<span class="df" title="새 일정을 쓸 때 먼저 골라지는 함">새 일정</span>' : ''}
         <span class="cnt">${counts[l.id] || ''}</span>
-      </li>`).join('');
+      </li>`;
+    $('#lists').innerHTML = folders.map(f => {
+      const inside = Store.lists.filter(l => l.folder === f.id), shut = folded.has(f.id);
+      const off = inside.length > 0 && inside.every(l => hidden.has(l.id));
+      return `
+      <li data-folder="${f.id}" class="folder${shut ? ' shut' : ''}${off ? ' off' : ''}">
+        <button class="arr" aria-label="${esc(f.name)} 접기/펼치기" aria-expanded="${!shut}"><svg viewBox="0 0 16 16" width="12" height="12"><path d="M3 5.5l5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        <span class="nm" title="접기/펼치기">${esc(f.name)}</span>
+        ${inside.length ? `<button class="eye" title="폴더 안의 함 모두 보이기/숨기기" aria-label="${esc(f.name)} 폴더 모두 보이기/숨기기"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M1.5 8S4 3.8 8 3.8 14.5 8 14.5 8 12 12.2 8 12.2 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="1.9"/>${off ? '<path d="M3 13.5l10-11"/>' : ''}</svg></button>` : ''}
+        <button class="edit" title="폴더 고치기" aria-label="${esc(f.name)} 폴더 고치기"><svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor"><circle cx="3.5" cy="8" r="1.3"/><circle cx="8" cy="8" r="1.3"/><circle cx="12.5" cy="8" r="1.3"/></svg></button>
+      </li>${shut ? '' : inside.map(row).join('') || `<li class="empty" data-in="${f.id}">여기로 함을 끌어 넣으세요</li>`}`;
+    }).join('') + Store.lists.filter(l => !folderOf(l)).map(row).join('') + '<li class="out" data-in="">폴더 밖으로 빼기</li>';
     const upd = publicHolUpdated ? `공휴일 정보: ${publicHolUpdated.slice(0, 10)} 기준` : '아직 공휴일 정보를 받지 못했습니다';
     renderSync();
     $('#holSide').innerHTML = `
@@ -245,13 +259,132 @@
   }
 
   $('#lists').addEventListener('click', e => {
-    const li = e.target.closest('li'); if (!li) return;
-    if (e.target.closest('.sw')) Store.toggleHidden(li.dataset.id);
+    const li = e.target.closest('li'); if (!li || suppressSideClick) return;
+    const fid = li.dataset.folder;
+    if (fid) {
+      const ids = Store.lists.filter(l => l.folder === fid).map(l => l.id);
+      if (e.target.closest('.edit')) openFolderEditor(fid);
+      else if (e.target.closest('.eye')) Store.setHidden(ids, !ids.every(id => Store.prefs.hidden.includes(id)));
+      else {
+        const s = new Set(Store.prefs.folded);
+        s.has(fid) ? s.delete(fid) : s.add(fid);
+        Store.setPref('folded', [...s]);
+      }
+    } else if (!li.dataset.id) return;
+    else if (e.target.closest('.sw')) Store.toggleHidden(li.dataset.id);
     else openListEditor(li.dataset.id);
   });
   $('#addList').onclick = () => openListEditor(null);
+  $('#addFolder').onclick = () => openFolderEditor(null);
+
+  /* ---------- 함을 끌어서 폴더에 넣고 빼기 (마우스는 바로, 손가락은 길게 눌러서) ---------- */
+  let sideDrag = null, suppressSideClick = false;
+  const listsEl = $('#lists');
+  // 놓을 곳의 폴더 id. 폴더 밖이면 '', 함 목록을 벗어났으면 null
+  function folderAt(x, y) {
+    const el = document.elementFromPoint(x, y);
+    if (!el || !listsEl.contains(el)) return null;
+    const li = el.closest('li');
+    return li ? li.dataset.folder || li.dataset.in || '' : '';
+  }
+  listsEl.addEventListener('pointerdown', e => {
+    const li = e.target.closest('li[data-id]');
+    if (!li || e.button > 0 || !e.isPrimary || !Store.folders.length) return;
+    sideDrag = { id: li.dataset.id, from: li.dataset.in, x: e.clientX, y: e.clientY, touch: e.pointerType !== 'mouse', ghost: null, timer: null };
+    if (sideDrag.touch) sideDrag.timer = setTimeout(() => startSideDrag(sideDrag.x, sideDrag.y), 300);
+  });
+  function startSideDrag(x, y) {
+    const li = listsEl.querySelector(`li[data-id="${sideDrag.id}"]`);
+    if (!li) { sideDrag = null; return; }
+    const g = document.createElement('div');
+    g.className = 'side-ghost';
+    g.style.setProperty('--c', Store.list(sideDrag.id).color);
+    g.textContent = Store.list(sideDrag.id).name;
+    document.body.appendChild(g);
+    sideDrag.ghost = g;
+    li.classList.add('dragging');
+    listsEl.classList.toggle('drag-in', !!sideDrag.from); // 폴더 안의 함이면 '밖으로 빼기' 칸을 보여 준다
+    if (navigator.vibrate) navigator.vibrate(10);
+    moveSideDrag(x, y);
+  }
+  function moveSideDrag(x, y) {
+    sideDrag.ghost.style.left = (x + 10) + 'px';
+    sideDrag.ghost.style.top = (y - 12) + 'px';
+    const r = listsEl.getBoundingClientRect(); // 목록이 길면 끝에서 굴려 준다
+    if (y < r.top + 20) listsEl.scrollTop -= 8; else if (y > r.bottom - 20) listsEl.scrollTop += 8;
+    const to = folderAt(x, y);
+    listsEl.querySelectorAll('li').forEach(li => {
+      li.classList.toggle('drop', to !== null && to !== sideDrag.from && (li.dataset.folder || li.dataset.in || '') === to);
+    });
+  }
+  window.addEventListener('pointermove', e => {
+    if (!sideDrag) return;
+    if (!sideDrag.ghost) {
+      const dist = Math.hypot(e.clientX - sideDrag.x, e.clientY - sideDrag.y);
+      if (sideDrag.touch) { if (dist > 8) { clearTimeout(sideDrag.timer); sideDrag = null; } return; }
+      if (dist <= 5) return;
+      startSideDrag(e.clientX, e.clientY);
+      return;
+    }
+    moveSideDrag(e.clientX, e.clientY);
+  });
+  function endSideDrag(e, cancelled) {
+    if (!sideDrag) return;
+    const d = sideDrag; sideDrag = null;
+    clearTimeout(d.timer);
+    if (!d.ghost) return;
+    const to = cancelled ? null : folderAt(e.clientX, e.clientY);
+    d.ghost.remove();
+    listsEl.classList.remove('drag-in');
+    suppressSideClick = true; setTimeout(() => { suppressSideClick = false; }, 50);
+    if (to === null || to === d.from) { renderSide(); return; }
+    Store.updateList(d.id, { folder: to });
+    const f = Store.folders.find(x => x.id === to);
+    toast(f ? `'${Store.list(d.id).name}'을 '${f.name}' 폴더에 넣었습니다` : `'${Store.list(d.id).name}'을 폴더 밖으로 뺐습니다`,
+      '되돌리기', () => Store.updateList(d.id, { folder: d.from }));
+  }
+  window.addEventListener('pointerup', e => endSideDrag(e, false));
+  window.addEventListener('pointercancel', e => endSideDrag(e, true));
+  // 손가락으로 끄는 동안에는 목록이 굴러가거나 메뉴가 뜨지 않게 한다.
+  listsEl.addEventListener('touchmove', e => { if (sideDrag && sideDrag.ghost) e.preventDefault(); }, { passive: false });
+  listsEl.addEventListener('contextmenu', e => { if (sideDrag && sideDrag.touch) e.preventDefault(); });
+
   $('#sideBtn').onclick = () => Store.setPref('sideOpen', !Store.prefs.sideOpen);
   $('#scrim').onclick = () => Store.setPref('sideOpen', false);
+
+  function openFolderEditor(id) {
+    const f = id ? Store.folders.find(x => x.id === id) : null;
+    const box = $('#modalBox');
+    const where = l => { const o = Store.folders.find(x => x.id === l.folder); return o && o !== f ? `지금 '${esc(o.name)}'` : ''; };
+    box.innerHTML = `
+      <h3>${f ? '폴더 고치기' : '새 폴더'}</h3>
+      <input class="q-input" id="fName" placeholder="폴더 이름 (예: 회사)" value="${esc(f ? f.name : '')}" maxlength="30">
+      <div class="p-lab" style="margin-top:12px">넣을 함 (나중에 끌어서 넣어도 됩니다)</div>
+      <div class="f-lists">${Store.lists.map(l => `
+        <label style="--c:${l.color}"><input type="checkbox" value="${l.id}"${f && l.folder === f.id ? ' checked' : ''}><i></i><span class="t">${esc(l.name)}</span><span class="p-meta">${where(l)}</span></label>`).join('')}</div>
+      <div class="m-foot">
+        ${f ? '<button class="danger" id="fDel">폴더 지우기</button>' : ''}
+        <button class="btn" id="fCancel">취소</button>
+        <button class="btn primary" id="fSave">저장</button>
+      </div>`;
+    const close = () => { $('#modal').hidden = true; };
+    const save = () => {
+      const name = $('#fName').value.trim(); if (!name) { $('#fName').focus(); return; }
+      Store.saveFolder(id, name, [...box.querySelectorAll('.f-lists input:checked')].map(i => i.value));
+      close();
+    };
+    $('#fSave').onclick = save;
+    $('#fCancel').onclick = close;
+    $('#fName').onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) save(); };
+    if (f) $('#fDel').onclick = () => {
+      Store.deleteFolder(f.id);
+      close();
+      toast(`'${f.name}' 폴더를 지웠습니다. 안에 있던 함과 일정은 그대로 있습니다.`);
+    };
+    $('#modal').hidden = false;
+    $('#modal').onclick = e => { if (e.target.id === 'modal') close(); };
+    setTimeout(() => $('#fName').focus(), 0);
+  }
 
   function openListEditor(id) {
     const l = id ? Store.lists.find(x => x.id === id) : null;
@@ -263,6 +396,8 @@
       <input class="q-input" id="lName" placeholder="함 이름 (예: 회사함)" value="${esc(l ? l.name : '')}" maxlength="30">
       <div class="swatches">${SWATCHES.map(c => `<button style="--c:${c}" data-c="${c}" aria-label="${c}"></button>`).join('')}</div>
       <div class="p-row"><span class="p-lab" style="margin:0">직접 고르기</span><input type="color" id="lColor" value="${color}"></div>
+      ${Store.folders.length ? `<div class="p-row" style="margin-top:10px"><span class="p-lab" style="margin:0">폴더</span><select id="lFolder"><option value="">폴더 없음</option>${Store.folders.map(f => `<option value="${f.id}"${l && l.folder === f.id ? ' selected' : ''}>${esc(f.name)}</option>`).join('')}</select></div>` : ''}
+      <label class="r-check"><input type="checkbox" id="lDefault"${l && Store.defaultList === l ? ' checked' : ''}>새 일정의 기본으로 쓰기</label>
       <div class="m-foot">
         ${l && !isDefault ? '<button class="danger" id="lDel">함 지우기</button>' : ''}
         <button class="btn" id="lCancel">취소</button>
@@ -275,7 +410,10 @@
     const close = () => { $('#modal').hidden = true; };
     const save = () => {
       const name = $('#lName').value.trim(); if (!name) { $('#lName').focus(); return; }
-      if (l) Store.updateList(l.id, { name, color }); else Store.addList(name, color);
+      const folder = $('#lFolder') ? $('#lFolder').value : '', wasDef = !!l && Store.defaultList === l, def = $('#lDefault').checked;
+      const saved = l || Store.addList(name, color, folder);
+      if (l) Store.updateList(l.id, { name, color, folder });
+      if (def !== wasDef) Store.setDefaultList(saved.id, def);
       close();
     };
     $('#lSave').onclick = save;
@@ -296,7 +434,8 @@
   const quick = $('#quick');
   function openQuick(date, anchor) {
     closePops();
-    let listId = Store.lists.some(l => l.id === Store.prefs.lastList) ? Store.prefs.lastList : Store.lists[0].id;
+    // 정해 둔 기본 함이 있으면 그 함, 없으면 마지막에 쓴 함
+    let listId = Store.defaultList ? Store.defaultList.id : Store.lists.some(l => l.id === Store.prefs.lastList) ? Store.prefs.lastList : Store.lists[0].id;
     quick.innerHTML = `
       <div class="ph q-head"><button class="icon-btn" id="qClose" aria-label="닫기"><svg viewBox="0 0 16 16" width="16" height="16"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button><span>${D.label(date)}에 추가</span></div>
       <input class="q-input" placeholder="할 일을 쓰고 Enter" maxlength="200">
@@ -740,6 +879,7 @@
     wheelDone = true;
     goWeek(wheelSum > 0 ? 1 : -1);
   }, { passive: true });
+  $('#reloadBtn').onclick = () => location.reload(); // sw.js 가 늘 인터넷의 새 파일을 먼저 받는다
   $('#prevBtn').onclick = () => go(-1);
   $('#nextBtn').onclick = () => go(1);
   $('#todayBtn').onclick = () => { const d = D.parse(D.today()); view.y = d.getFullYear(); view.m = d.getMonth(); view.start = null; render(); };

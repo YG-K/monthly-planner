@@ -5,6 +5,8 @@ const Store = (() => {
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   const now = () => Date.now();
   let state;
+  // 폴더도 lists 안에 kind:'folder' 로 함께 둔다(Firebase 규칙을 바꾸지 않고 동기화하려고). 함은 folder 에 폴더 id 를 적는다.
+  const isFolder = l => l.kind === 'folder';
 
   function defaults() {
     return {
@@ -20,17 +22,20 @@ const Store = (() => {
   }
 
   function normalize(s) {
-    if (!s || !Array.isArray(s.lists) || !Array.isArray(s.tasks) || !s.lists.length) return null;
+    if (!s || !Array.isArray(s.lists) || !Array.isArray(s.tasks) || !s.lists.some(l => l && !isFolder(l))) return null;
     // 불러온 백업 파일이 이상한 값을 넣지 못하게 모양을 맞춘다.
     const safeId = v => String(v).replace(/[^\w-]/g, '') || uid();
     const isDate = v => /^\d{4}-\d{2}-\d{2}$/.test(v);
     s.lists.forEach(l => {
       l.id = safeId(l.id);
       l.name = String(l.name || '함');
+      if (isFolder(l)) return;
+      if (l.folder) l.folder = safeId(l.folder);
       if (!/^#[0-9a-f]{6}$/i.test(l.color)) l.color = '#8D9BAA';
     });
     s.tasks = s.tasks.filter(t => t && isDate(t.start));
-    s.prefs = Object.assign({ hidden: [], lastList: s.lists[0].id, sideOpen: false, showPublicHolidays: true }, s.prefs || {});
+    s.prefs = Object.assign({ hidden: [], lastList: s.lists.find(l => !isFolder(l)).id, sideOpen: false, showPublicHolidays: true }, s.prefs || {});
+    if (!Array.isArray(s.prefs.folded)) s.prefs.folded = []; // 접어 둔 폴더(기기마다 따로)
     s.holidays = (Array.isArray(s.holidays) ? s.holidays : [])
       .filter(h => h && isDate(h.date))
       .map(h => ({ id: safeId(h.id), date: h.date, name: String(h.name || '쉬는 날').slice(0, 40), updatedAt: +h.updatedAt || 0 }));
@@ -67,7 +72,9 @@ const Store = (() => {
   }
 
   const api = {
-    get lists() { return state.lists; },
+    get lists() { return state.lists.filter(l => !isFolder(l)); },
+    get folders() { return state.lists.filter(isFolder); },
+    get defaultList() { return api.lists.find(l => l.isDefault); }, // 새 일정에 먼저 골라 둘 함(정하지 않았으면 없음)
     get tasks() { return state.tasks; },
     get prefs() { return state.prefs; },
     get holidays() { return state.holidays; },
@@ -82,12 +89,12 @@ const Store = (() => {
     },
     restoreHoliday(h) { state.holidays.push(h); save(); },
     onChange(f) { listeners.push(f); },
-    list(id) { return state.lists.find(l => l.id === id) || state.lists[0]; },
+    list(id) { return state.lists.find(l => l.id === id && !isFolder(l)) || api.lists[0]; },
     task(id) { return state.tasks.find(t => t.id === id); },
 
     addTask(data) {
       const t = Object.assign({
-        id: uid(), title: '', note: '', listId: state.lists[0].id,
+        id: uid(), title: '', note: '', listId: api.lists[0].id,
         start: D.today(), end: null, allDay: true, time: '', endTime: '',
         repeat: 'none', until: '', priority: 0, done: false, doneDates: [],
         createdAt: now(),
@@ -138,8 +145,8 @@ const Store = (() => {
       save();
     },
 
-    addList(name, color) {
-      const l = { id: uid(), name, color, updatedAt: now() };
+    addList(name, color, folder) {
+      const l = { id: uid(), name, color, folder: folder || '', updatedAt: now() };
       state.lists.push(l); save(); return l;
     },
     updateList(id, patch) {
@@ -147,13 +154,44 @@ const Store = (() => {
       Object.assign(l, patch, { updatedAt: now() }); save();
     },
     deleteList(id) {
-      if (id === state.lists[0].id) return; // 첫 함(기본함)은 지우지 않는다
-      const def = state.lists[0].id;
+      const def = api.lists[0].id;
+      if (id === def) return; // 첫 함(기본함)은 지우지 않는다
       state.tasks.forEach(t => { if (t.listId === id) { t.listId = def; t.updatedAt = now(); } });
       state.lists = state.lists.filter(l => l.id !== id);
       state.prefs.hidden = state.prefs.hidden.filter(h => h !== id);
       if (state.prefs.lastList === id) state.prefs.lastList = def;
       save();
+    },
+    // on 이면 이 함을 새 일정의 기본으로 정하고(하나만), 아니면 푼다.
+    setDefaultList(id, on) {
+      api.lists.forEach(l => {
+        const v = l.id === id ? on : (on ? false : !!l.isDefault);
+        if (!!l.isDefault !== v) { l.isDefault = v; l.updatedAt = now(); }
+      });
+      save();
+    },
+    // 폴더를 만들거나 고친다. listIds 에 든 함만 이 폴더에 남는다.
+    saveFolder(id, name, listIds) {
+      let f = api.folders.find(x => x.id === id);
+      if (!f) { f = { id: 'z' + uid(), kind: 'folder', name }; state.lists.push(f); }
+      f.name = name; f.updatedAt = now();
+      api.lists.forEach(l => {
+        const to = listIds.includes(l.id) ? f.id : (l.folder === f.id ? '' : l.folder || '');
+        if (to !== (l.folder || '')) { l.folder = to; l.updatedAt = now(); }
+      });
+      save(); return f;
+    },
+    // 폴더만 지운다. 안에 있던 함과 일정은 남는다.
+    deleteFolder(id) {
+      api.lists.forEach(l => { if (l.folder === id) { l.folder = ''; l.updatedAt = now(); } });
+      state.lists = state.lists.filter(l => l.id !== id);
+      state.prefs.folded = state.prefs.folded.filter(x => x !== id);
+      save();
+    },
+    setHidden(ids, hide) {
+      const h = new Set(state.prefs.hidden);
+      ids.forEach(id => { hide ? h.add(id) : h.delete(id); });
+      state.prefs.hidden = [...h]; save();
     },
     toggleHidden(id) {
       const h = new Set(state.prefs.hidden);

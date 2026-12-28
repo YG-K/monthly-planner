@@ -74,8 +74,13 @@ function createSync(store, backend, opts) {
     const lists = rl.slice();
     store.raw('lists').forEach(l => {
       if (rl.some(r => r.id === l.id)) return;
-      const same = rl.find(r => r.name === l.name);
-      if (same) idMap[l.id] = same.id; else lists.push(l);
+      const same = rl.find(r => r.name === l.name && r.kind === l.kind); // 함은 함끼리, 폴더는 폴더끼리
+      if (same) idMap[l.id] = same.id; else lists.push(Object.assign({}, l));
+    });
+    const hasDefault = rl.some(r => r.isDefault);
+    lists.slice(rl.length).forEach(l => { // 이 기기에만 있던 함
+      if (idMap[l.folder]) l.folder = idMap[l.folder];
+      if (hasDefault && l.isDefault) l.isDefault = false; // 새 일정의 기본 함은 하나만
     });
     const rt = new Set(remote.tasks.map(t => t.id));
     const tasks = remote.tasks.concat(store.raw('tasks')
