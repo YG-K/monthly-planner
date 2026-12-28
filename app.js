@@ -55,7 +55,8 @@
   const weeksEl = $('#weeks');
   let today = D.today(); // 밤 12시가 지나면 checkToday 가 바꾼다
   const t0 = D.parse(today);
-  const view = { y: t0.getFullYear(), m: t0.getMonth() };
+  // start 가 있으면 그 주부터 weeks 줄을 보여 준다(휠로 한 주씩 옮긴 상태). 없으면 그 달 전체를 보여 준다.
+  const view = { y: t0.getFullYear(), m: t0.getMonth(), start: null, weeks: 0 };
   let grid = { start: today, weeks: 5 };
   let occMap = new Map();
   let suppressClick = false;
@@ -63,13 +64,17 @@
   /* ================= 달력 그리기 ================= */
   function render() {
     refreshOff();
+    if (view.start) { // 화면 한가운데 날짜가 속한 달을 제목으로 쓴다
+      const mid = D.parse(D.addDays(view.start, Math.floor(view.weeks * 7 / 2)));
+      view.y = mid.getFullYear(); view.m = mid.getMonth();
+    }
     $('#title').textContent = `${view.y}년 ${view.m + 1}월`;
     document.title = `${view.y}년 ${view.m + 1}월 · 월간 일정`;
 
     const first = new Date(view.y, view.m, 1);
     const daysIn = new Date(view.y, view.m + 1, 0).getDate();
-    const weeks = Math.ceil((first.getDay() + daysIn) / 7);
-    const start = D.addDays(D.key(first), -first.getDay());
+    const weeks = view.start ? view.weeks : Math.ceil((first.getDay() + daysIn) / 7);
+    const start = view.start || D.addDays(D.key(first), -first.getDay());
     const end = D.addDays(start, weeks * 7 - 1);
     grid = { start, weeks };
 
@@ -711,12 +716,18 @@
   /* ================= 이동·단축키 ================= */
   function go(n) {
     const d = new Date(view.y, view.m + n, 1);
-    view.y = d.getFullYear(); view.m = d.getMonth();
+    view.y = d.getFullYear(); view.m = d.getMonth(); view.start = null;
     closePops();
     render();
   }
-  // 마우스 휠: 아래로 굴리면 다음 달, 위로 굴리면 이전 달.
-  // 트랙패드·매직마우스는 손을 떼도 신호가 이어지므로, 0.15초 쉴 때까지는 한 번 굴린 것으로 보고 한 달만 넘긴다.
+  function goWeek(n) {
+    view.start = D.addDays(grid.start, n * 7);
+    view.weeks = grid.weeks;
+    closePops();
+    render();
+  }
+  // 마우스 휠: 아래로 굴리면 다음 주, 위로 굴리면 이전 주.
+  // 트랙패드·매직마우스는 손을 떼도 신호가 이어지므로, 0.15초 쉴 때까지는 한 번 굴린 것으로 보고 한 주만 넘긴다.
   let wheelAt = 0, wheelSum = 0, wheelDone = false;
   weeksEl.addEventListener('wheel', e => {
     if (e.ctrlKey || e.shiftKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return; // 확대·가로 굴리기는 뺀다
@@ -727,11 +738,11 @@
     wheelSum += e.deltaY;
     if (wheelDone || Math.abs(wheelSum) < 4) return;
     wheelDone = true;
-    go(wheelSum > 0 ? 1 : -1);
+    goWeek(wheelSum > 0 ? 1 : -1);
   }, { passive: true });
   $('#prevBtn').onclick = () => go(-1);
   $('#nextBtn').onclick = () => go(1);
-  $('#todayBtn').onclick = () => { const d = D.parse(D.today()); view.y = d.getFullYear(); view.m = d.getMonth(); render(); };
+  $('#todayBtn').onclick = () => { const d = D.parse(D.today()); view.y = d.getFullYear(); view.m = d.getMonth(); view.start = null; render(); };
   $('#addBtn').onclick = e => {
     const first = D.key(new Date(view.y, view.m, 1));
     const inView = today.slice(0, 7) === first.slice(0, 7);
