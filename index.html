@@ -11,6 +11,20 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
+<script>
+// 화면 색: 이 기기에서 고른 값(light·dark)이 있으면 그것, 없으면 브라우저 설정을 따른다. 하얗게 번쩍이지 않게 맨 먼저 정한다.
+(() => {
+  const mq = matchMedia('(prefers-color-scheme: dark)');
+  window.applyTheme = () => {
+    const t = localStorage.getItem('monthly-planner.theme');
+    const dark = t ? t === 'dark' : mq.matches;
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    document.querySelector('meta[name=theme-color]').content = dark ? '#1a1b1f' : '#ffffff';
+  };
+  applyTheme();
+  mq.addEventListener('change', applyTheme);
+})();
+</script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -22,6 +36,9 @@
   <div class="side-h" style="margin-top:16px">공휴일</div>
   <ul class="lists" id="holSide"></ul>
   <div class="side-foot">
+    <div class="r-tabs theme" id="theme" role="group" aria-label="화면 색">
+      <button data-t="">자동</button><button data-t="light">라이트</button><button data-t="dark">다크</button>
+    </div>
     <div class="sync-box" id="syncBox"></div>
     <button class="link" id="exportBtn">백업 내보내기</button>
     <label class="link">백업 불러오기<input type="file" id="importFile" accept="application/json,.json" hidden></label>

@@ -1082,6 +1082,22 @@
     setTimeout(() => $('#lgEmail').focus(), 0);
   }
 
+  /* ================= 화면 색(기기마다 따로) ================= */
+  const THEME_KEY = 'monthly-planner.theme';
+  function markTheme() {
+    const t = localStorage.getItem(THEME_KEY) || '';
+    $('#theme').querySelectorAll('button').forEach(b => {
+      b.classList.toggle('on', b.dataset.t === t);
+      b.setAttribute('aria-pressed', b.dataset.t === t);
+    });
+  }
+  $('#theme').onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.t) localStorage.setItem(THEME_KEY, b.dataset.t); else localStorage.removeItem(THEME_KEY);
+    applyTheme(); markTheme(); // applyTheme 은 index.html 에 있다
+  };
+  markTheme();
+
   /* ================= 백업 ================= */
   $('#exportBtn').onclick = () => {
     const blob = new Blob([Store.exportJSON()], { type: 'application/json' });
